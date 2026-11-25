@@ -1,11 +1,13 @@
 {
   "abi_version": 1,
-  "api_level": 4,
+  "api_level": 5,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
-    "level_4": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24}
+    "level_4": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 2048},
+    "level_5": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 8192}
   },
+  "text_flags": {"WRAP": 16},
   "imports": [
     {
       "name": "acc_read",
@@ -105,7 +107,7 @@
         "render",
         "stop"
       ],
-      "limits": "一个应用一块 / one blob per app, 0..2048 bytes",
+      "limits": "一个应用一块 / one blob per app, Level 4 <= 2048 bytes, Level 5 <= 8192 bytes",
       "errors": "字节数，0 空 / bytes read, 0 if empty；−2 目标空间不足或不可用 / insufficient capacity or unavailable；−1 参数超限或存储失败 / over limit or storage failure"
     },
     {
@@ -119,8 +121,8 @@
         "render",
         "stop"
       ],
-      "limits": "0..2048 bytes, 0 清空 / empty clears",
-      "errors": "写入字节数 / bytes written；−2 不可用 / unavailable；−1 参数超限或存储失败 / over limit or storage failure"
+      "limits": "Level 4 <= 2048 bytes, Level 5 <= 8192 bytes, 0 清空 / empty clears",
+      "errors": "暂存字节数 / bytes staged；−2 不可用或 Level 5 新数据超出宿主的可写容量估算 / unavailable or exceeds the host estimate for a changed Level 5 blob；−1 参数超限或存储失败 / over limit or storage failure"
     },
     {
       "name": "clock_interval",
@@ -208,7 +210,8 @@
       "name": "draw_text_box",
       "signature": "(iiiiiiiii)i",
       "permission": 1,
-      "since_level": 1
+      "since_level": 1,
+      "limits": "Level 5 可以在 align 追加 WRAP 0x10，允许 LF 并按框宽换行 / Level 5 optionally ORs WRAP into align and allows LF"
     },
     {
       "name": "fb_config",
@@ -452,8 +455,17 @@
         "render",
         "stop"
       ],
-      "limits": "36 bytes (baseline); 52 bytes also reports text_bytes_max, image_count_max, commands_max, kv_keys_max available to this package; 56 bytes adds the session log_dropped count",
+      "limits": "36 bytes (baseline); 52 bytes also reports text_bytes_max, image_count_max, commands_max, kv_keys_max available to this package; 56 bytes adds the session log_dropped count; Level 5 with a 68-byte buffer appends locale, volume and flags",
       "errors": "0 成功 / success；−1 缓冲区过小 / short buffer；越界触发 trap / invalid address traps"
+    },
+    {
+      "name": "text_measure",
+      "signature": "(iiiii)i",
+      "permission": 1,
+      "since_level": 5,
+      "stages": ["init", "event", "render"],
+      "limits": "可显示 UTF-8，允许 LF。字号为 18/24/36/48，max_w=0 不按宽度换行，结果为 3 x i32 / displayable UTF-8 with LF, width/height/lines",
+      "errors": "0 成功 / success；−2 暂时不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
     },
     {
       "name": "time_local",

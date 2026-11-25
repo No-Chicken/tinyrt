@@ -27,7 +27,8 @@ typedef struct {
 #define TINYRT_API_LEVEL_SYSTEM 2
 #define TINYRT_API_LEVEL_HARDWARE 3
 #define TINYRT_API_LEVEL_EXTENDED 4
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_EXTENDED
+#define TINYRT_API_LEVEL_TEXT 5
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_TEXT
 #define TINYRT_EV_ACC_DATA 13
 #define TINYRT_EV_GYRO 10
 #define TINYRT_EV_GESTURE 11
@@ -55,6 +56,7 @@ TINYRT_IMPORT(audio_queue_free) int32_t audio_queue_free(void);
 TINYRT_IMPORT(audio_tone) int32_t audio_tone(uint32_t hz,uint32_t ms);
 TINYRT_IMPORT(audio_write) int32_t audio_write(const void *pcm,uint32_t length);
 TINYRT_IMPORT(battery_info) int32_t battery_info(void *dst,uint32_t length);
+/* Level 4 上限 2048 字节，Level 5 上限 8192 字节。 */
 TINYRT_IMPORT(blob_read) int32_t blob_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(blob_write) int32_t blob_write(const void *src,uint32_t length);
 /* CLOCK=8, init/event only, interval1..1000ms. */
@@ -71,6 +73,8 @@ TINYRT_IMPORT(draw_round_rect) int32_t draw_round_rect(int32_t x,int32_t y,int32
 /* Render only, sole operation; retain previous display. */
 TINYRT_IMPORT(draw_skip) int32_t draw_skip(void);
 TINYRT_IMPORT(draw_text) int32_t draw_text(int32_t x,int32_t y,const char *text,uint32_t length,uint32_t rgb);
+#define TINYRT_TEXT_WRAP 0x10u
+/* Level 5 可将 TINYRT_TEXT_WRAP 与原 align 值按位或。 */
 TINYRT_IMPORT(draw_text_box) int32_t draw_text_box(int32_t x,int32_t y,int32_t w,int32_t h,const char *text,uint32_t length,uint32_t rgb,int32_t font_px,int32_t align);
 /* Init only, RGB565<=128KiB, integer scale1/2. */
 TINYRT_IMPORT(fb_config) int32_t fb_config(uint32_t w,uint32_t h,uint32_t scale);
@@ -129,8 +133,19 @@ typedef struct {
     tinyrt_sys_info_v4_t quotas;
     uint32_t log_dropped;
 } tinyrt_sys_info_diagnostics_t;
-/* Writes the largest complete record that fits (36, 52 or 56 bytes). */
+typedef struct {
+    tinyrt_sys_info_diagnostics_t diagnostics;
+    uint32_t locale,volume,flags;
+} tinyrt_sys_info_v5_t;
+#define TINYRT_LOCALE_EN 0u
+#define TINYRT_LOCALE_ZH 1u
+#define TINYRT_LOCALE_JA 2u
+#define TINYRT_LOCALE_KO 3u
+#define TINYRT_SYS_FLAG_CHARGING 1u
+/* 完整记录长度为 36、52 或 56 字节，Level 5 应用另可读取 68 字节记录。 */
 TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
+/* DRAW，init/event/render。max_w=0 时不按宽度换行，out 依次为宽、高、行数。 */
+TINYRT_IMPORT(text_measure) int32_t text_measure(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
 TINYRT_IMPORT(time_local) int32_t time_local(void *dst,uint32_t length);
 TINYRT_IMPORT(time_subscribe) int32_t time_subscribe(uint32_t flags);
 #define TINYRT_TOUCH_RELEASE 1

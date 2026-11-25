@@ -57,7 +57,8 @@ static bool parse_header(const uint8_t h[256], uint32_t length, tinyrt_package_m
     m->format_version=format;
     m->policy.min_api_level=get32(h+184);
     if(!m->policy.min_api_level) m->policy.min_api_level=1;
-    if(get32(h+16)!=256 || get32(h+20)<1 || get32(h+20)>4 ||
+    uint32_t max_sections=m->policy.min_api_level>=5?6u:4u;
+    if(get32(h+16)!=256 || get32(h+20)<1 || get32(h+20)>max_sections ||
        get32(h+24)!=16 || get32(h+28)) return false;
     m->app.id.version=get32(h+32);
     m->policy.abi_version=get32(h+36); m->policy.permissions=get32(h+40);
@@ -72,9 +73,106 @@ static bool parse_header(const uint8_t h[256], uint32_t length, tinyrt_package_m
     m->app.package_size=length;
     return true;
 }
+typedef struct {uint32_t begin,end;} font_region_t;
+
+static bool add_font_region(font_region_t *regions, uint32_t *count, uint32_t data_start,
+                            uint32_t section_size, uint32_t offset, uint32_t length)
+{
+    if ((offset&3u) || offset<data_start || offset>section_size || length>section_size-offset)
+        return false;
+    if (!length) return true;
+    uint32_t end=offset+length;
+    for (uint32_t i=0;i<*count;++i)
+        if (offset<regions[i].end && regions[i].begin<end) return false;
+    regions[(*count)++]=(font_region_t){offset,end};
+    return true;
+}
+
+static tinyrt_status_t inspect_font_glyphs(const tinyrt_store_io_t *io,uint32_t base,
+                                          const uint8_t face[32],uint32_t px)
+{
+    uint32_t count=get32(face+8),unicode=get32(face+12),descriptors=get32(face+16);
+    uint32_t bitmap=get32(face+20),bitmap_end=bitmap+get32(face+24),previous=0;
+    uint8_t codes[48u*4u],glyphs[48u*12u];
+    for (uint32_t index=0;index<count;) {
+        uint32_t batch=count-index;
+        if (batch>48) batch=48;
+        tinyrt_status_t r=io->read(io->ctx,base+unicode+index*4u,codes,batch*4u);
+        if (r!=TINYRT_OK) return r;
+        r=io->read(io->ctx,base+descriptors+index*12u,glyphs,batch*12u);
+        if (r!=TINYRT_OK) return r;
+        for (uint32_t i=0;i<batch;++i) {
+            uint32_t cp=get32(codes+i*4u);
+            const uint8_t *glyph=glyphs+i*12u;
+            uint32_t offset=get32(glyph),width=glyph[6],height=glyph[7];
+            uint32_t bytes=(width*height+1u)/2u;
+            if (cp<=previous || cp<0x20 || cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff) ||
+                get16(glyph+10) || width>2u*px || height>2u*px ||
+                offset<bitmap || offset>bitmap_end || bytes>bitmap_end-offset)
+                return TINYRT_VERIFY_FAILED;
+            previous=cp;
+        }
+        index+=batch;
+    }
+    return TINYRT_OK;
+}
+
+static tinyrt_status_t inspect_font(const tinyrt_store_io_t *io,uint32_t base,uint32_t size)
+{
+    uint8_t header[32];
+    if(size<sizeof(header) || size>TINYRT_FONT_SECTION_MAX_SIZE) return TINYRT_VERIFY_FAILED;
+    tinyrt_status_t r=io->read(io->ctx,base,header,sizeof(header));
+    if(r!=TINYRT_OK) return r;
+    uint32_t faces=get32(header+16), data_start=32u+faces*32u;
+    if(memcmp(header,"TRFNT001",8) || get16(header+8)!=1 || get16(header+10)!=4 ||
+       get32(header+12)!=32 || !faces || faces>4 || get32(header+20)!=32 ||
+       !all_zero(header+24,8) || data_start>size)
+        return TINYRT_VERIFY_FAILED;
+    font_region_t regions[4u*3u];
+    uint32_t count=0,previous_px=0;
+    for(uint32_t i=0;i<faces;++i) {
+        uint8_t face[32];
+        r=io->read(io->ctx,base+32u+i*32u,face,sizeof(face));
+        if(r!=TINYRT_OK) return r;
+        uint32_t px=get16(face),glyphs=get32(face+8);
+        if((px!=18 && px!=24 && px!=36 && px!=48) || px<=previous_px ||
+           !get16(face+2) || get16(face+6) || !glyphs || glyphs>8000 || get32(face+28) ||
+           !add_font_region(regions,&count,data_start,size,get32(face+12),4u*glyphs) ||
+           !add_font_region(regions,&count,data_start,size,get32(face+16),12u*glyphs) ||
+           !add_font_region(regions,&count,data_start,size,get32(face+20),get32(face+24)))
+            return TINYRT_VERIFY_FAILED;
+        r=inspect_font_glyphs(io,base,face,px);
+        if(r!=TINYRT_OK) return r;
+        previous_px=px;
+    }
+    return TINYRT_OK;
+}
+
+static tinyrt_status_t inspect_localized_titles(const tinyrt_store_io_t *io,uint32_t base,
+                                                 uint32_t size,tinyrt_package_metadata_t *metadata)
+{
+    uint8_t record[TINYRT_LOCALIZED_TITLE_SECTION_SIZE];
+    if(size!=sizeof(record)) return TINYRT_VERIFY_FAILED;
+    tinyrt_status_t status=io->read(io->ctx,base,record,sizeof(record));
+    if(status!=TINYRT_OK) return status;
+    if(memcmp(record,"TRTITLE1",8)) return TINYRT_VERIFY_FAILED;
+    bool any=false;
+    for(unsigned i=0;i<3;++i) {
+        const uint8_t *title=record+8+64*i;
+        if(title[0]) {
+            if(!valid_title(title)) return TINYRT_VERIFY_FAILED;
+            any=true;
+        } else if(!all_zero(title,64)) return TINYRT_VERIFY_FAILED;
+    }
+    if(!any) return TINYRT_VERIFY_FAILED;
+    memcpy(metadata->localized_titles,record+8,sizeof(metadata->localized_titles));
+    return TINYRT_OK;
+}
+
 static tinyrt_status_t parse_sections(const tinyrt_store_io_t *io,uint32_t base,
     uint32_t length,uint32_t count,tinyrt_package_metadata_t *m) {
     uint32_t cursor=256+16*count,previous=0;
+    uint32_t max_kind=m->policy.min_api_level>=5?7u:4u;
     if(cursor>length) return TINYRT_VERIFY_FAILED;
     for(uint32_t i=0;i<count;++i) {
         uint8_t entry[16],padding[3];
@@ -82,7 +180,7 @@ static tinyrt_status_t parse_sections(const tinyrt_store_io_t *io,uint32_t base,
         if(r!=TINYRT_OK) return r;
         uint32_t kind=get32(entry),off=get32(entry+8),size=get32(entry+12);
         uint32_t pad=(4-(cursor&3u))&3u;
-        if(kind<=previous || kind>4 || get32(entry+4) || pad>length-cursor ||
+        if(kind<=previous || kind==6 || kind>max_kind || get32(entry+4) || pad>length-cursor ||
            off!=cursor+pad || !size || off>length || size>length-off) return TINYRT_VERIFY_FAILED;
         if(pad) {
             r=io->read(io->ctx,base+cursor,padding,pad);
@@ -96,7 +194,7 @@ static tinyrt_status_t parse_sections(const tinyrt_store_io_t *io,uint32_t base,
             if(size<=256) return TINYRT_VERIFY_FAILED;
             m->aot_offset=off+256;m->aot_size=size-256;
         } else if(kind==3) {m->assets_offset=off;m->assets_size=size;}
-        else {
+        else if(kind==4) {
             uint8_t cover[32];
             if(size!=TINYRT_COVER_SECTION_SIZE) return TINYRT_VERIFY_FAILED;
             r=io->read(io->ctx,base+off,cover,sizeof(cover));
@@ -107,6 +205,13 @@ static tinyrt_status_t parse_sections(const tinyrt_store_io_t *io,uint32_t base,
                get16(cover+20)!=150 || get16(cover+22)!=150 ||
                get32(cover+24)!=88200 || get32(cover+28)!=45000) return TINYRT_VERIFY_FAILED;
             m->cover.offset=off;m->cover.size=size;m->cover.codec=get16(cover+10);
+        } else if(kind==5) {
+            r=inspect_font(io,base+off,size);
+            if(r!=TINYRT_OK) return r;
+            m->font.offset=off;m->font.size=size;
+        } else {
+            r=inspect_localized_titles(io,base+off,size,m);
+            if(r!=TINYRT_OK) return r;
         }
         previous=kind;cursor=off+size;
     }
@@ -187,11 +292,12 @@ tinyrt_status_t tinyrt_package_inspect(const tinyrt_package_verifier_t *v,
         r=inspect_aot(v,io,off,&m);
         if(r!=TINYRT_OK) return r;
     }
-    tr_package_hash_t *whole=NULL,*payload=NULL,*source=NULL,*cover=NULL;
+    tr_package_hash_t *whole=NULL,*payload=NULL,*source=NULL,*cover=NULL,*font=NULL;
     r=tr_package_hash_new(&whole);
     if(r==TINYRT_OK) r=tr_package_hash_new(&payload);
     if(r==TINYRT_OK && m.aot_size && m.wasm_size) r=tr_package_hash_new(&source);
     if(r==TINYRT_OK && m.cover.size) r=tr_package_hash_new(&cover);
+    if(r==TINYRT_OK && m.font.size) r=tr_package_hash_new(&font);
     if(r==TINYRT_OK) r=tr_package_hash_update(whole,header,sizeof(header));
     uint8_t block[1024];
     for(uint32_t pos=256;r==TINYRT_OK && pos<length;) {
@@ -210,6 +316,11 @@ tinyrt_status_t tinyrt_package_inspect(const tinyrt_package_verifier_t *v,
             uint32_t end=pos+n<m.cover.offset+m.cover.size?pos+n:m.cover.offset+m.cover.size;
             r=tr_package_hash_update(cover,block+begin-pos,end-begin);
         }
+        if(r==TINYRT_OK && font && pos<m.font.offset+m.font.size && pos+n>m.font.offset) {
+            uint32_t begin=pos>m.font.offset?pos:m.font.offset;
+            uint32_t end=pos+n<m.font.offset+m.font.size?pos+n:m.font.offset+m.font.size;
+            r=tr_package_hash_update(font,block+begin-pos,end-begin);
+        }
         pos+=n;
     }
     if(r==TINYRT_OK) r=tr_package_hash_finish(payload,digest);
@@ -220,6 +331,8 @@ tinyrt_status_t tinyrt_package_inspect(const tinyrt_package_verifier_t *v,
         if(r==TINYRT_OK && memcmp(digest,m.aot.source_wasm_sha256,32)) r=TINYRT_VERIFY_FAILED;
     }
     if(r==TINYRT_OK && cover) r=tr_package_hash_finish(cover,m.cover.sha256);
+    if(r==TINYRT_OK && font) r=tr_package_hash_finish(font,m.font.sha256);
+    tr_package_hash_free(font);
     tr_package_hash_free(cover);tr_package_hash_free(source);tr_package_hash_free(payload); tr_package_hash_free(whole);
     if(r!=TINYRT_OK) return r;
     if(m.wasm_size) r=validation_status(v->validate_wasm(v->wasm_ctx,io,off+m.wasm_offset,m.wasm_size,&m.policy));

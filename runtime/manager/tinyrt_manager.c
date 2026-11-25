@@ -22,7 +22,7 @@ struct tinyrt_manager {
     tinyrt_manager_haptic_t haptic;
     uint8_t *audio_buffer;
     uint8_t *blob;
-    uint32_t blob_len;
+    uint32_t blob_len,blob_capacity,blob_write_max;
     bool blob_dirty;
     tinyrt_crash_t crash;
     tinyrt_app_info_t running;
@@ -129,6 +129,13 @@ tinyrt_status_t tinyrt_manager_set_haptic(tinyrt_manager_t *m,const tinyrt_manag
     else memset(&m->haptic,0,sizeof(m->haptic));
     return TINYRT_OK;
 }
+static void refresh_blob_write_max(tinyrt_manager_t *m) {
+    m->blob_write_max = m->blob_capacity;
+    if (m->blob_capacity > TINYRT_BLOB_LEGACY_MAX_BYTES && m->storage.blob_available) {
+        uint32_t available = m->storage.blob_available();
+        if (available < m->blob_write_max) m->blob_write_max = available;
+    }
+}
 static tinyrt_status_t persist(tinyrt_manager_t *m, bool force) {
     if (!m->blob_dirty && m->mask == m->durable_mask && !memcmp(m->values, m->durable_values, sizeof(m->values)))
         return TINYRT_OK;
@@ -142,10 +149,11 @@ static tinyrt_status_t persist(tinyrt_manager_t *m, bool force) {
     tinyrt_status_t r = m->blob_dirty ?
         m->storage.save_state(m->running.id.app_id,m->mask,m->values,m->blob,m->blob_len) :
         m->storage.save(m->storage.ctx, m->running.id.app_id, m->mask, m->values);
-    if(r==TINYRT_OK) m->blob_dirty=false;
     if (r == TINYRT_OK) {
+        m->blob_dirty = false;
         m->durable_mask = m->mask;
         memcpy(m->durable_values, m->values, sizeof(m->values));
+        refresh_blob_write_max(m);
     }
     return r;
 }
@@ -256,10 +264,8 @@ tinyrt_status_t tinyrt_manager_query(tinyrt_manager_t *m, const tinyrt_package_i
                                      tinyrt_app_info_t *out) {
     return m ? tinyrt_store_query(m->store, id, out) : TINYRT_INVALID_ARGUMENT;
 }
-tinyrt_status_t tinyrt_manager_cover_query(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
-                                          tinyrt_package_cover_t *out) {
-    if(!out) return TINYRT_INVALID_ARGUMENT;
-    memset(out,0,sizeof(*out));
+static tinyrt_status_t catalog_query(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
+                                     const tinyrt_package_metadata_t **out) {
     if(!m || !id) return TINYRT_INVALID_ARGUMENT;
     if(m->install) return TINYRT_BUSY;
     tinyrt_app_info_t app;
@@ -271,8 +277,7 @@ tinyrt_status_t tinyrt_manager_cover_query(tinyrt_manager_t *m,const tinyrt_pack
             const tinyrt_package_metadata_t *p=&m->catalog[i];
             if(p->app.package_size==app.package_size && p->app.id.version==id->version &&
                !memcmp(p->app.id.app_id,id->app_id,32) && !memcmp(p->app.id.sha256,id->sha256,32)) {
-                if(!p->cover.size) return TINYRT_NOT_FOUND;
-                *out=p->cover;return TINYRT_OK;
+                *out=p;return TINYRT_OK;
             }
         }
         if(attempt==0) {
@@ -282,6 +287,17 @@ tinyrt_status_t tinyrt_manager_cover_query(tinyrt_manager_t *m,const tinyrt_pack
     }
     return TINYRT_NOT_FOUND;
 }
+tinyrt_status_t tinyrt_manager_cover_query(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
+                                          tinyrt_package_cover_t *out) {
+    if(!out) return TINYRT_INVALID_ARGUMENT;
+    memset(out,0,sizeof(*out));
+    const tinyrt_package_metadata_t *metadata=NULL;
+    tinyrt_status_t r=catalog_query(m,id,&metadata);
+    if(r!=TINYRT_OK) return r;
+    if(!metadata->cover.size) return TINYRT_NOT_FOUND;
+    *out=metadata->cover;
+    return TINYRT_OK;
+}
 tinyrt_status_t tinyrt_manager_cover_read(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
                                          uint32_t offset,void *bytes,uint32_t size) {
     if(!bytes || !size || size>4096) return TINYRT_INVALID_ARGUMENT;
@@ -290,6 +306,27 @@ tinyrt_status_t tinyrt_manager_cover_read(tinyrt_manager_t *m,const tinyrt_packa
     if(r!=TINYRT_OK) return r;
     if(offset>cover.size || size>cover.size-offset) return TINYRT_INVALID_ARGUMENT;
     return tinyrt_store_read(m->store,id,cover.offset+offset,bytes,size);
+}
+
+tinyrt_status_t tinyrt_manager_font_query(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
+                                         tinyrt_package_font_t *out) {
+    if(!out) return TINYRT_INVALID_ARGUMENT;
+    memset(out,0,sizeof(*out));
+    const tinyrt_package_metadata_t *metadata=NULL;
+    tinyrt_status_t r=catalog_query(m,id,&metadata);
+    if(r!=TINYRT_OK) return r;
+    if(!metadata->font.size) return TINYRT_NOT_FOUND;
+    *out=metadata->font;
+    return TINYRT_OK;
+}
+tinyrt_status_t tinyrt_manager_font_read(tinyrt_manager_t *m,const tinyrt_package_id_t *id,
+                                        uint32_t offset,void *bytes,uint32_t size) {
+    if(!bytes || !size || size>4096) return TINYRT_INVALID_ARGUMENT;
+    tinyrt_package_font_t font;
+    tinyrt_status_t r=tinyrt_manager_font_query(m,id,&font);
+    if(r!=TINYRT_OK) return r;
+    if(offset>font.size || size>font.size-offset) return TINYRT_INVALID_ARGUMENT;
+    return tinyrt_store_read(m->store,id,font.offset+offset,bytes,size);
 }
 
 tinyrt_status_t tinyrt_manager_list_quarantined(tinyrt_manager_t *m, tinyrt_app_info_t out[TINYRT_STORE_MAX_APPS], uint32_t *count) {
@@ -408,10 +445,10 @@ static tinyrt_status_t host_set(void *ctx, uint32_t key, int32_t value) {
 static int32_t load_blob(tinyrt_manager_t *m) {
     if(m->blob) return 0;
     if(!m->storage.blob_read) return -2;
-    uint8_t *buffer=malloc(2048);
+    uint8_t *buffer=malloc(m->blob_capacity);
     if(!buffer) return -2;
-    int32_t size=m->storage.blob_read(m->running.id.app_id,buffer,2048);
-    if(size<0 || size>2048) {free(buffer);return size<0?size:-1;}
+    int32_t size=m->storage.blob_read(m->running.id.app_id,buffer,m->blob_capacity);
+    if(size<0 || (uint32_t)size>m->blob_capacity) {free(buffer);return size<0?size:-1;}
     m->blob=buffer;m->blob_len=(uint32_t)size;
     return 0;
 }
@@ -425,10 +462,11 @@ static int32_t host_blob_read(void *ctx,void *dst,uint32_t capacity) {
 }
 static int32_t host_blob_write(void *ctx,const void *src,uint32_t size) {
     tinyrt_manager_t *m=ctx;
-    if(!m->storage.save_state || size>2048) return -2;
+    if(!m->storage.save_state || size>m->blob_capacity) return -2;
     int32_t result=load_blob(m);
     if(result<0) return result;
     if(size!=m->blob_len || (size && memcmp(m->blob,src,size))) {
+        if(size>m->blob_write_max) return -2;
         if(size) memcpy(m->blob,src,size);
         m->blob_len=size;m->blob_dirty=true;
     }
@@ -555,6 +593,8 @@ tinyrt_status_t tinyrt_manager_start(tinyrt_manager_t *m, const tinyrt_package_i
     r = tinyrt_store_read(m->store, id, module_offset, module, module_size);
     tinyrt_runtime_host_t host = {m, host_get, host_set, host_now, host_resource, host_audio, host_haptic_pulse, host_haptic_stop,host_log,m->storage.random_u32?host_random:NULL,m->storage.device,host_blob_read,host_blob_write,m->storage.kv_keys};
     m->resource_offset=meta.assets_offset;m->resource_size=meta.assets_size;
+    m->blob_capacity=tinyrt_limits_for_level(meta.policy.min_api_level).blob_bytes;
+    m->blob_write_max=m->blob_capacity;
     if (r == TINYRT_OK) {
         if(aot) {
             tinyrt_runtime_aot_config_t config={m->verifier.aot_profile,&m->guard};
@@ -591,6 +631,7 @@ tinyrt_status_t tinyrt_manager_start(tinyrt_manager_t *m, const tinyrt_package_i
             m->resource_cache_size = cache_size;
         }
     }
+    if (meta.policy.permissions & TINYRT_PERMISSION_STORAGE) refresh_blob_write_max(m);
     uint64_t begin=perf_begin(m);
     r = tinyrt_runtime_init(m->runtime, width, height);
     record_crash(m, r, TINYRT_CRASH_INIT);

@@ -1,5 +1,10 @@
 # TinyRT core 更新记录
 
+## 0.4.1 — 2026-11-25
+
+- API Level 5 增加包内字库和多语言应用名、系统状态字段、文本测量和换行，并把单应用二进制存档上限提高到 8 KiB。
+- APP_INFO schema 2 提供新增可选区段信息，原有包继续使用 schema 1。S31 AOT 世代和 ABI 大版本保持兼容。
+
 ## 0.4.0 — 2026-11-11
 
 - API Level 3 加入 MIC 权限、PCM 和声音特征读取、电平事件及增益控制。桌面 runner 支持从 16 kHz 单声道 WAV 回放，`tinyrt-mic-features` 可导出逐帧特征 CSV。

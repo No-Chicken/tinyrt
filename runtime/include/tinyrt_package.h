@@ -8,7 +8,7 @@ extern "C" {
 #endif
 #define TINYRT_PACKAGE_HEADER_SIZE 256u
 #define TINYRT_PACKAGE_ABI_VERSION 1u
-#define TINYRT_HOST_API_LEVEL 4u
+#define TINYRT_HOST_API_LEVEL 5u
 #define TINYRT_PERMISSION_DRAW 1u
 #define TINYRT_PERMISSION_INPUT 2u
 #define TINYRT_PERMISSION_STORAGE 4u
@@ -29,18 +29,21 @@ typedef struct {
 #define TINYRT_FRAME_MAX_IMAGES 2u
 #define TINYRT_MAX_MEMORY_PAGES 20u
 #define TINYRT_MAX_INSTRUCTIONS 125000u
+#define TINYRT_BLOB_LEGACY_MAX_BYTES 2048u
+#define TINYRT_BLOB_MAX_BYTES 8192u
 
 typedef struct {
-    uint32_t commands,text_bytes,images,memory_pages,instructions,kv_keys;
+    uint32_t commands,text_bytes,images,memory_pages,instructions,kv_keys,blob_bytes;
 } tinyrt_limits_t;
 
 static inline tinyrt_limits_t tinyrt_limits_for_level(uint32_t level) {
     if (level>=4) {
         const tinyrt_limits_t limits={TINYRT_FRAME_MAX_COMMANDS,TINYRT_TEXT_MAX_BYTES,TINYRT_FRAME_MAX_IMAGES,
-                                      TINYRT_MAX_MEMORY_PAGES,TINYRT_MAX_INSTRUCTIONS,TINYRT_KV_KEYS_MAX};
+                                      TINYRT_MAX_MEMORY_PAGES,TINYRT_MAX_INSTRUCTIONS,TINYRT_KV_KEYS_MAX,
+                                      level>=5 ? TINYRT_BLOB_MAX_BYTES : TINYRT_BLOB_LEGACY_MAX_BYTES};
         return limits;
     }
-    const tinyrt_limits_t legacy={128,63,1,16,100000,TINYRT_KV_KEYS_BASE};
+    const tinyrt_limits_t legacy={128,63,1,16,100000,TINYRT_KV_KEYS_BASE,TINYRT_BLOB_LEGACY_MAX_BYTES};
     return legacy;
 }
 #define TINYRT_AOT_LOOP_POLL 1u
@@ -67,6 +70,12 @@ typedef struct {
     uint32_t offset, size, codec;
     uint8_t sha256[32]; /* Complete section, including its 32-byte header. */
 } tinyrt_package_cover_t;
+#define TINYRT_FONT_SECTION_MAX_SIZE (512u * 1024u)
+#define TINYRT_LOCALIZED_TITLE_SECTION_SIZE 200u
+typedef struct {
+    uint32_t offset, size;
+    uint8_t sha256[32]; /* Complete TRFNT001 section. */
+} tinyrt_package_font_t;
 typedef struct {
     tinyrt_app_info_t app;
     char title[64];
@@ -77,6 +86,8 @@ typedef struct {
     tinyrt_package_cover_t cover;
     tinyrt_package_execution_t execution_kind;
     tinyrt_package_fallback_t fallback_reason;
+    tinyrt_package_font_t font;
+    char localized_titles[3][64]; /* zh、ja、ko；空槽使用 title。 */
 } tinyrt_package_metadata_t;
 /* Required: validate ABI exports, structure, imports and memory without running
  * guest code. Offset is absolute in io.

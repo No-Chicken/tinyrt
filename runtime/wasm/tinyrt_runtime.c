@@ -238,16 +238,29 @@ static int32_t draw_arc(wasm_exec_env_t e, int32_t x, int32_t y, int32_t radius,
     c->start_angle=start; c->end_angle=end; c->rgb=rgb & 0xffffff;
     return 0;
 }
+static bool wrap_text_valid(const uint8_t *text, uint32_t length)
+{
+    if (!utf8(text, length, true)) return false;
+    for (uint32_t i = 0; i < length; ++i) {
+        uint8_t c = text[i];
+        if ((c < 0x20 && c != '\n') || c == 0x7f) return false;
+    }
+    return true;
+}
+
 static int32_t draw_text_box(wasm_exec_env_t e, int32_t x, int32_t y, int32_t w, int32_t h,
                             uint32_t ptr, uint32_t len, uint32_t rgb, int32_t font, int32_t align)
 {
     tinyrt_runtime_t *r = context(e);
+    int32_t allowed_flags = r->policy.min_api_level >= 5 ? TINYRT_TEXT_WRAP : 0;
     if (!rectangle(r,x,y,w,h) || !len || len > tinyrt_limits_for_level(r->policy.min_api_level).text_bytes
-        || (font != 18 && font != 24 && font != 36 && font != 48) || align < 0 || align > 2)
+        || (font != 18 && font != 24 && font != 36 && font != 48) ||
+        align < 0 || (align & ~allowed_flags) > 2)
         return fail(r, "text box bounds or style invalid");
     if (!wasm_runtime_validate_app_addr(r->instance,ptr,len)) return fail(r,"text memory out of bounds");
     const uint8_t *p = wasm_runtime_addr_app_to_native(r->instance,ptr);
-    if (!p || !utf8(p,len,false)) return fail(r,"text is not displayable UTF-8");
+    if (!p || ((align & TINYRT_TEXT_WRAP) ? !wrap_text_valid(p,len) : !utf8(p,len,false)))
+        return fail(r,"text is not displayable UTF-8");
     tinyrt_draw_command_t *c = command(r,TINYRT_DRAW_TEXT_BOX);
     if (!c) return -1;
     c->x=x; c->y=y; c->w=w; c->h=h; c->font_px=font; c->align=align; c->rgb=rgb & 0xffffff;
@@ -540,7 +553,7 @@ static int32_t blob_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_STORAGE)) return -1;
-    if(capacity>2048) return -1;
+    if(capacity>tinyrt_limits_for_level(r->policy.min_api_level).blob_bytes) return -1;
     void *dst=capacity?guest_span(r,ptr,capacity):NULL;
     if(capacity && !dst) return -1;
     return r->host.blob_read?r->host.blob_read(r->host.ctx,dst,capacity):-2;
@@ -549,7 +562,7 @@ static int32_t blob_write(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_STORAGE)) return -1;
-    if(length>2048) return -1;
+    if(length>tinyrt_limits_for_level(r->policy.min_api_level).blob_bytes) return -1;
     const void *src=length?guest_span(r,ptr,length):NULL;
     if(length && !src) return -1;
     return r->host.blob_write?r->host.blob_write(r->host.ctx,src,length):-2;
@@ -664,18 +677,46 @@ static int32_t sys_info(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
     /* A centered square inscribed in the circular viewport. */
     const uint32_t side=(uint32_t)((uint64_t)(w<h?w:h)*7071u/10000u);
     const tinyrt_limits_t limits=tinyrt_limits_for_level(r->policy.min_api_level);
-    const uint32_t fields[]={TINYRT_HOST_API_LEVEL,w,h,(w-side)/2,(h-side)/2,side,side,
-        limits.memory_pages,limits.instructions,limits.text_bytes,limits.images,limits.commands,kv_capacity(r),r->log_dropped};
+    uint32_t fields[]={TINYRT_HOST_API_LEVEL,w,h,(w-side)/2,(h-side)/2,side,side,
+        limits.memory_pages,limits.instructions,limits.text_bytes,limits.images,limits.commands,kv_capacity(r),r->log_dropped,
+        0,0,0};
     const uint32_t legacy_size=9u*sizeof(uint32_t);
     if(length<legacy_size) return -1;
     uint32_t size=legacy_size;
     if (length>=52) size=52;
-    if (length>=sizeof(fields)) size=sizeof(fields);
+    if (length>=56) size=56;
+    if (r->policy.min_api_level>=5 && length>=sizeof(fields)) size=sizeof(fields);
     if(!wasm_runtime_validate_app_addr(r->instance,ptr,size)) return fail(r,"sys_info out of bounds");
     void *dst=wasm_runtime_addr_app_to_native(r->instance,ptr);
     if(!dst) return fail(r,"sys_info out of bounds");
+    if (size==sizeof(fields) && r->host.device && r->host.device->sys_state)
+        r->host.device->sys_state(fields+14);
     memcpy(dst,fields,size);
     return 0;
+}
+static int32_t text_measure(wasm_exec_env_t e,uint32_t ptr,uint32_t len,uint32_t font_px,
+                            uint32_t max_w,uint32_t out)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
+    if(r->callback>2 || len>tinyrt_limits_for_level(r->policy.min_api_level).text_bytes ||
+       (font_px!=18 && font_px!=24 && font_px!=36 && font_px!=48) || max_w>INT32_MAX)
+        return fail(r,"invalid text measurement arguments");
+    if(!wasm_runtime_validate_app_addr(r->instance,ptr,len) ||
+       !wasm_runtime_validate_app_addr(r->instance,out,3u*sizeof(int32_t)))
+        return fail(r,"text measurement out of bounds");
+    const uint8_t *src=wasm_runtime_addr_app_to_native(r->instance,ptr);
+    void *dst=wasm_runtime_addr_app_to_native(r->instance,out);
+    if(!src || !dst || !wrap_text_valid(src,len))
+        return fail(r,"invalid UTF-8 or text measurement address");
+    if(!r->host.device || !r->host.device->text_measure) return -2;
+    char text[TINYRT_TEXT_MAX_BYTES+1u];
+    memcpy(text,src,len);
+    text[len]='\0';
+    int32_t values[3]={0};
+    int32_t result=r->host.device->text_measure(text,len,font_px,max_w,values);
+    if(!result) memcpy(dst,values,sizeof(values));
+    return result;
 }
 static int32_t runtime_backend(wasm_exec_env_t e) { return context(e)->aot ? 1 : 0; }
 #include "tinyrt_gfx_imports.inc"
@@ -731,12 +772,13 @@ static NativeSymbol natives[] = {
     { "runtime_backend", (void *)runtime_backend, "()i", NULL },
     { "screen_keep_on", (void *)screen_keep_on, "(i)i", NULL },
     { "sys_info", (void *)sys_info, "(ii)i", NULL },
+    { "text_measure", (void *)text_measure, "(iiiii)i", NULL },
     { "time_local", (void *)time_local, "(ii)i", NULL },
     { "time_subscribe", (void *)time_subscribe, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 2, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 8, 8 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 3, 3 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 

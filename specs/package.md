@@ -1,6 +1,6 @@
 # TinyRT 应用包格式 1
 
-当前唯一包格式为 1，使用 `.trpkg`，256 字节头后包含 section 表、Wasm、可选 AOT、resources 与 cover。完整包不得超过目标宿主包库数据区（`TINYRT_STORE_SIZE` 减两个目录扇区），没有单独的单包上限；SDK 只做 16 MiB 格式健全性检查。旧内部直接载荷布局与旧内部 section 格式号不兼容，旧包需用当前 SDK 重新构建。包元数据是受信发布方的声明，不能证明任意机器码具有边界检查或可取消性。
+当前唯一包格式为 1，使用 `.trpkg`，256 字节头后包含 section 表、Wasm 以及可选 AOT、resources、cover、字库和本地化应用名称。完整包不得超过目标宿主包库数据区（`TINYRT_STORE_SIZE` 减两个目录扇区），没有单独的单包上限；SDK 只做 16 MiB 格式健全性检查。旧内部直接载荷布局与旧内部 section 格式号不兼容，旧包需用当前 SDK 重新构建。包元数据是受信发布方的声明，不能证明任意机器码具有边界检查或可取消性。
 
 ## 头与 section 表
 
@@ -9,7 +9,7 @@
 | 偏移 | 字段 |
 |---|---|
 | 16 | u32 table_offset=256 |
-| 20 | u32 section_count，1..4 |
+| 20 | u32 section_count，Level 1–4 为 1..4，Level 5 为 1..6 |
 | 24 | u32 section_entry_size=16 |
 | 28 | u32 reserved=0 |
 
@@ -26,7 +26,7 @@ offset32..151 的字段如下表；字符串 NUL 终止，NUL 后全零。offset
 
 偏移 192..255 是签名区，设备读取但不校验。SDK 仍写入 `b"TinyRT-package-v1\0" + package[:192]` 的公开标量 1 ECDSA-P256-SHA256 签名，只为让包能装到旧固件。整包身份为 SHA-256(package)，包含该区域。payload SHA-256 只覆盖 256 字节之后；包头字段没有设备端的独立保护，由整包身份和发布平台比对把关。
 
-每条 section 表项为四个 u32：`kind, flags=0, offset, size`。kind=1 Wasm、2 AOT、3 resources、4 cover。按 kind 严格递增；未知、重复、乱序、空 section、溢出、重叠或非规范间隙均拒绝。至少包含 Wasm 或 AOT。Wasm 大于 8 字节；resources 为空时省略该项。
+每条 section 表项为四个 u32：`kind, flags=0, offset, size`。kind=1 Wasm、2 AOT、3 resources、4 cover、5 字库、7 本地化应用名称（5 和 7 仅 Level 5，6 保留）。按 kind 严格递增；未知、重复、乱序、空 section、溢出、重叠或非规范间隙均拒绝。至少包含 Wasm 或 AOT。Wasm 大于 8 字节；resources 为空时省略该项。
 
 表后立即开始内容。每段 offset 必须等于上一段结尾向上对齐至 4 字节的位置；最多三个填充字节且必须全零。首段紧接表；最后一段结尾必须恰好等于 total_size，不允许末尾填充。所有边界先用减法验证再相加。
 
@@ -75,22 +75,24 @@ compat_id 为以下对象按 JSON `sort_keys=True,separators=(',',':')`、UTF-8 
 
 管理传输版本 1、逻辑消息上限 256 字节、status u16。HELLO 为 8 字节；bit6（64）声明 PACKAGE_SECTIONS 能力，当前包安装和详情查询要求此位。STORAGE 为 92 字节 schema 1，最大包长由 HELLO 与 STORAGE 共同报告，等于宿主包库数据区。PREPARE/info72、QUERY、传输、卸载与原子提交保留既有身份字段。
 
-`APP_INFO=0x1A` 只接受 `u16 schema=1 + identity68`（70 字节）；旧 68 字节请求和 164 字节回复已移除。成功回复不含 status 共 248 字节：
+`APP_INFO=0x1A` 请求为 `u16 schema + identity68`（70 字节）。schema 1 成功回复不含 status 共 248 字节。
 
 | 偏移 | 字段 |
 |---|---|
 | 0、2 | u16 schema=1、package_format=1 |
 | 4、5 | u8 selected_backend、fallback_reason，数值同上 |
-| 6 | u16 section_bits，Wasm=1、AOT=2、resources=4 |
+| 6 | u16 section_bits，Wasm=1、AOT=2、resources=4、cover=8 |
 | 8 | info72 |
 | 80 | title[64] |
 | 144..180 | 十个 u32：key_id、abi、permissions、memory_pages、budget、wasm_size、assets_size、raw_aot_size、aot_format、safety_flags |
 | 184、200 | target_arch[16]、target_cpu[16]；无 AOT 时全零 |
 | 216 | compat_id[32]；无 AOT 时全零 |
 
+Level 5 增加 schema 2。请求把 schema 设为小端 u16 值 2，回复共 252 字节，原有字段偏移不变，offset 0 的 schema 为 2。offset 248 的 u32 为 `font_size`，非零时 `section_bits` 增加 0x10。本地化应用名称区段对应 0x40，固定 200 字节。带字库或本地化应用名称的包收到 schema 1 请求时返回 `ERR_API_LEVEL` (11)。旧宿主收到 schema 2 请求时返回 `INVALID_ARGUMENT` (2)。没有这两个区段的包继续支持 schema 1。
+
 新增 `RUNTIME_INFO=0x1B`，空请求。回复 136 字节：u16 schema=1@0、u16 package_formats（格式1的位=1）@2、u32 backends（Wasm=1/AOT=2，值 4 保留恒为 0）@4、u32 AOT format@8、u32 runtime_abi_revision@12、arch[16]@16、cpu[16]@32、compat_id[32]@48、options_sha256[32]@80、wamr_commit[20]@112、u32 required_safety_flags@132。未启用 AOT 时所有 AOT/profile 字段为零，不宣称尚未启用的能力。
 
-手机端不能继续套用 `256+wasm+assets==package_size` 于当前格式；按 section_bits、16 字节表项、4 字节对齐及 256 字节 AOT 元数据开销验证长度。安装前可显示目标不兼容及 Wasm 回退，实际裁决始终由设备完成。选中 Wasm 回退时上层显示“兼容模式，性能降低”。
+验证总长时，按 section_bits 计入每个 16 字节表项、各区段内容和 4 字节对齐填充。AOT 区段另含 256 字节 AOT 元数据。schema 2 还需计入存在的字库和本地化应用名称区段。安装前可显示目标不兼容及 Wasm 回退，实际裁决始终由设备完成。选中 Wasm 回退时上层显示“兼容模式，性能降低”。
 
 ## 校验与 IO 边界
 
@@ -128,3 +130,28 @@ python tools/package.py pack --wasm app.wasm --assets resources.bin --output app
 所有字段必须精确匹配；未知 codec、重复 cover、非规范边界或尺寸均拒绝。cover 和 section 表共同受 payload SHA-256 保护，计入整包长度。cover 不属于 Guest `resources`，不会改变 `asset_read` 相对偏移；它只供 Host 大厅与手机展示。没有 cover 时使用默认封面。
 
 `tinyrt_package_metadata_t.cover` 提供 package-relative offset、size、codec 与完整 cover section（包含 32 字节头）的 SHA-256。`tinyrt_manager_cover_query` 按完整应用 identity 查询；无 cover 返回 `TINYRT_NOT_FOUND`。`tinyrt_manager_cover_read` 以 cover-relative offset 精确读取 1..4096 字节，拒绝越界；安装期间返回 `TINYRT_BUSY`。API 遵循 manager 的单线程 owner 约束。
+
+## 可选字库 section（kind=5）
+
+字库只供宿主绘制和测量。它不属于应用资源，`asset_read` 的偏移相对于原 resources section。字库计入整包长度和 payload SHA-256，最大 512 KiB，使用该区段时包头最低 Level 为 5。
+
+整数使用小端编码。32 字节头依次为 `magic[8]="TRFNT001"`、`schema:u16=1`、`bpp:u16=4`、`header_size:u32=32`、`face_count:u32`、`face_table_offset:u32=32`、两个置零的 `u32`。字号表含 1..4 项，每项 32 字节，按 18、24、36、48 像素中的已选字号严格递增。
+
+| 偏移 | 字段 |
+| --- | --- |
+| 0 | `px:u16`、`line_height:u16`（正数） |
+| 4 | `base_line:i16`、保留 `u16=0` |
+| 8 | `glyph_count:u32`，1..8000 |
+| 12 | `unicode_offset:u32`，指向递增码点数组 `u32[glyph_count]` |
+| 16 | `glyph_offset:u32`，指向字形描述数组 |
+| 20 | `bitmap_offset:u32`、`bitmap_size:u32`、保留 `u32=0` |
+
+各区段地址相对于字库起点。码点、描述和位图区起点按四字节对齐，各自连续且不与头、字号表或其他区域重叠。码点范围为 U+0020 至 U+10FFFF，排除代理区。每条描述包括 `bitmap_off:u32`、`adv_w:u16`（1/16 像素）、`box_w:u8`、`box_h:u8`、`ofs_x:i8`、`ofs_y:i8`、保留 `u16=0`。宽高都不超过字号的两倍。位图偏移相对于字库开头，需落在该字号的位图区。像素按行连续排列且无行填充，先读高四位，所需字节数为 `(box_w*box_h+1)/2` 取整。零面积字形占零字节，允许位图偏移等于位图区末尾。
+
+`tinyrt_manager_font_query` 按完整应用 identity 返回字库的包相对偏移、长度及 SHA-256。无字库时返回 `TINYRT_NOT_FOUND`。`tinyrt_manager_font_read` 从字库相对偏移读取 1..4096 字节并检查边界。安装期间返回 `TINYRT_BUSY`。
+
+## 可选本地化应用名称 section（kind=7）
+
+区段固定 200 字节。前八字节是 ASCII `TRTITLE1`，随后依次是简体中文（zh）、日语（ja）、韩语（ko）的三个 64 字节槽。非空槽使用规范 UTF-8，以 NUL 终止且余下字节全部为零。空槽全部为零，由宿主回退到包头的默认英文名称。至少一个槽非空。
+
+区段仅用于宿主按系统语言展示应用名称。包头 `title` 及 `APP_INFO` 中的默认名称字段保持既有含义。应用资源读写不受影响。此区段计入包长及 payload SHA-256，要求最低 API Level 为 5。

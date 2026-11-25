@@ -27,6 +27,8 @@ typedef struct {
     uint32_t kv_keys;
     int32_t (*blob_read)(const char *app_id,void *dst,uint32_t capacity);
     tinyrt_status_t (*save_state)(const char *id,uint32_t mask,const int32_t *values,const void *blob,uint32_t length);
+    /* Level 5 的可选写入估算。仅在启动 Guest 前和成功持久化后调用。 */
+    uint32_t (*blob_available)(void);
 } tinyrt_manager_storage_t;
 /* Adapter copies PCM before returning; stop discards queued/in-progress audio.
  * Adapter context outlives manager; callbacks never retain manager pointers. */
@@ -78,6 +80,8 @@ tinyrt_status_t tinyrt_manager_query(tinyrt_manager_t *,const tinyrt_package_id_
  * offsets are relative to the complete cover section, including its header. */
 tinyrt_status_t tinyrt_manager_cover_query(tinyrt_manager_t *,const tinyrt_package_id_t *,tinyrt_package_cover_t *);
 tinyrt_status_t tinyrt_manager_cover_read(tinyrt_manager_t *,const tinyrt_package_id_t *,uint32_t offset,void *,uint32_t size);
+tinyrt_status_t tinyrt_manager_font_query(tinyrt_manager_t *,const tinyrt_package_id_t *,tinyrt_package_font_t *);
+tinyrt_status_t tinyrt_manager_font_read(tinyrt_manager_t *,const tinyrt_package_id_t *,uint32_t offset,void *,uint32_t size);
 
 tinyrt_status_t tinyrt_manager_begin(tinyrt_manager_t *,const tinyrt_app_info_t *);
 tinyrt_status_t tinyrt_manager_write(tinyrt_manager_t *,const void *,uint32_t size);

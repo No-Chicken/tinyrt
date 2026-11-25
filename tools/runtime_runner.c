@@ -14,7 +14,7 @@
 #include <time.h>
 #endif
 
-typedef struct { uint32_t mask; int32_t values[TINYRT_KV_KEYS_MAX]; uint32_t blob_len; uint8_t blob[2048]; } saved_t;
+typedef struct { uint32_t mask; int32_t values[TINYRT_KV_KEYS_MAX]; uint32_t blob_len; uint8_t blob[TINYRT_BLOB_MAX_BYTES]; } saved_t;
 static saved_t saved;
 static void desktop_log(void *ctx,const char *text,uint32_t length) {
     (void)ctx;
@@ -32,7 +32,7 @@ static uint32_t desktop_random(void *ctx) {
 #endif
     return value;
 }
-static uint32_t now_ms_value, commits;
+static uint32_t now_ms_value, commits, sim_locale;
 static int32_t sim_imu[7]={0,0,1000,0,0,0,0};
 static int32_t sim_battery[4]={100,0,1,4200};
 static int32_t sim_brightness=80,sim_keep_on=0,sim_utc_offset=0,sim_time_valid=1;
@@ -40,6 +40,11 @@ static int64_t sim_epoch=946684800;
 static int32_t sim_config(uint32_t hz,uint32_t mask) {(void)hz;(void)mask;return 0;}
 static int32_t sim_motion(int32_t values[7]) {memcpy(values,sim_imu,sizeof(sim_imu));return 0;}
 static int32_t sim_power(int32_t values[4]) {memcpy(values,sim_battery,sizeof(sim_battery));return 0;}
+static void sim_sys_state(uint32_t values[3]) {
+    values[0]=sim_locale;
+    values[1]=50;
+    values[2]=sim_battery[1] ? 1u : 0u;
+}
 static int32_t sim_set_brightness(int32_t pct) {sim_brightness=pct;return 0;}
 static int32_t sim_set_keep_on(int32_t on) {sim_keep_on=on;return 0;}
 static int32_t sim_datetime(int32_t values[9]) {
@@ -91,7 +96,7 @@ static const tinyrt_device_api_t sim_device={
     .audio_queue_free=sim_queue_free,.audio_tone=sim_tone,.haptic_pattern=sim_pattern,
     .acc_send=sim_acc_send,.acc_read=sim_acc_read,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
-    .mic_read=mic_replay_pcm,.mic_features=mic_replay_features
+    .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state
 };
 static uint32_t clock_interval_value=TINYRT_DEFAULT_CLOCK_INTERVAL_MS;
 static uint64_t next_clock_deadline=UINT64_MAX;
@@ -255,7 +260,7 @@ static tinyrt_status_t stop_instance(tinyrt_runtime_t **rt, const char *phase) {
     return result;
 }
 static int usage(void) {
-    fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav]\n"
+    fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav] [--locale en|zh|ja|ko]\n"
         "stdin: advance <0..60000_ms> | capture | pointer <kind> <x> <y> | key 1 <0|1> | motion <ax_mg> <ay_mg> <az_mg>\n"
         "       mic_level <peak> <rms> <flags>\n"
         "       gamepad <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <connected 0|1>\n"
@@ -273,6 +278,14 @@ int main(int argc, char **argv) {
             if(!mic_replay_file(argv[i+1])) {
                 fprintf(stderr,"Expected one valid 16000 Hz mono PCM16 WAV and valid capture metadata if present\n"); return 2;
             }
+            continue;
+        }
+        if(i+1<argc && !strcmp(argv[i],"--locale")) {
+            const char *locales[]={"en","zh","ja","ko"};
+            for(value=0;value<sizeof(locales)/sizeof(locales[0]);++value)
+                if(!strcmp(argv[i+1],locales[value])) break;
+            if(value==sizeof(locales)/sizeof(locales[0])) return usage();
+            sim_locale=value;
             continue;
         }
         if(i+1<argc && !strcmp(argv[i],"--assets")) {

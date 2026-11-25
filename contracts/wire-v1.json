@@ -65,14 +65,17 @@
     "max_package_size": "TINYRT_STORE_SIZE - 2 * TINYRT_STORE_SECTOR_SIZE; HELLO and STORAGE report the host value",
     "table_offset": 256,
     "entry_size": 16,
-    "max_sections": 4,
+    "max_sections": 6,
+    "reserved_section_kinds": [6],
     "section_alignment": 4,
     "padding": "minimal zero bytes between sections; no trailing padding",
     "section_kinds": {
       "wasm": 1,
       "aot": 2,
       "resources": 3,
-      "cover": 4
+      "cover": 4,
+      "font": 5,
+      "localized_titles": 7
     },
     "entry_fields": [
       "kind:u32le",
@@ -398,6 +401,15 @@
         }
       },
       "response_size": 248,
+      "schema_2": {
+        "request_schema": 2,
+        "response_size": 252,
+        "section_font_bit": 16,
+        "section_titles_bit": 64,
+        "localized_titles_size": 200,
+        "font_size": {"offset": 248, "type": "u32le"},
+        "semantics": "BLE APP_INFO, same opcode and identity as schema 1. Response schema is 2 with the schema-1 fields through offset 247. The font bit is set if and only if font_size is nonzero. The titles bit marks a fixed 200-byte localized title section. Schema 1 requests for packages with fonts or localized titles return ERR_API_LEVEL (11). Hosts without schema 2 return INVALID_ARGUMENT (2) for a schema 2 request."
+      },
       "response": {
         "schema": {
           "offset": 0,

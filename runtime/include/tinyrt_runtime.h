@@ -15,6 +15,7 @@ typedef struct tinyrt_runtime tinyrt_runtime_t;
 #define TINYRT_EXECUTION_GUARD_VERSION 1
 #define TINYRT_CALLBACK_TIMEOUT_MAX_MS 3000u
 #define TINYRT_INPUT_EVENTS_MASK 0x38u
+#define TINYRT_TEXT_WRAP 0x10u
 typedef struct {
     void *ctx;
     tinyrt_status_t (*arm)(void *, void (*cancel)(void *), void *cancel_ctx, uint32_t timeout_ms);
@@ -66,6 +67,10 @@ typedef struct {
     int32_t (*mic_features)(void *dst,uint32_t length);
     int32_t (*mic_gain)(int32_t db);
     int32_t (*mic_close)(void);
+    /* 启动时使用当前应用字库，text 在 length 后附带 NUL。 */
+    int32_t (*text_measure)(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
+    /* locale、volume、flags，布局与 sys_info v5 一致。 */
+    void (*sys_state)(uint32_t out[3]);
 } tinyrt_device_api_t;
 
 typedef struct {

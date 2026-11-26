@@ -20,6 +20,43 @@ class Runner(unittest.TestCase):
         self.assertEqual(p.stdout.splitlines()[0], 'app: one?FAKE???????end')
         self.assertEqual(len(p.stdout.splitlines()), len(rows)+1)
 
+    def test_https_lifecycle_and_permission(self):
+        sys.path.insert(0, str(ROOT/'tests/runtime'))
+        from make_fixtures import c, call
+        from make_round_fixtures import guest
+        folder = RUNNER.parent/'runner-fixtures'
+        folder.mkdir(exist_ok=True)
+        path, fixture = folder/'https.wasm', folder/'response.bin'
+        url = b'https://weather.example/current?city=1'
+        userinfo = b'https://token@weather.example/'
+        fixture.write_bytes(b'{}')
+        imports = [('draw_clear', 1), ('https_get', 2), ('https_read', 2),
+                   ('https_cancel', 0), ('kv_set', 2)]
+        def invoke(index, *args):
+            return b''.join(c(x) for x in args) + call(index)
+        def save(key, value):
+            return c(key) + value + call(4) + b'\x1a'
+        get = invoke(1, 0, len(url))
+        read = invoke(2, 128, 32)
+        init = (save(0, invoke(1, len(url), len(userinfo))) + save(1, get)
+                + save(2, get) + c(0))
+        event = (save(3, invoke(2, 128, 1)) + save(4, read) + save(5, read)
+                 + save(6, c(128) + b'\x2d\0\0') + save(7, get) + save(8, read)
+                 + save(9, invoke(3)) + save(10, read) + save(11, get) + c(0))
+        path.write_bytes(guest(imports, invoke(0, 0), init=init, event=event, payload=url+userinfo))
+        options = ['--min-api-level', '6', '--permissions', '1037', '--https-response', str(fixture)]
+        p, rows = self.run_guest(path, 'tick 100\nrestart\n', *options)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertEqual(rows[0]['kv'][:3], [-1, 0, -2])
+        self.assertEqual(rows[1]['kv'][3:12], [-4, 2, -1, ord('{'), 0, -3, 0, -1, 0])
+        self.assertEqual(rows[2]['kv'][1], 0)  # restart cancelled the unread request
+        p, rows = self.run_guest(path, '', *options[:4])
+        self.assertEqual(rows[0]['kv'][1], -2)
+        for level, mask in [('5','1037'), ('6','13')]:
+            p, rows = self.run_guest(path, '', '--min-api-level',level,'--permissions',mask)
+            self.assertNotEqual(rows[0]['status'], 0)
+            self.assertEqual(rows[0]['phase'], 'create')
+
     def test_microphone_virtual_time_and_import_guards(self):
         import struct, wave
         sys.path.insert(0, str(ROOT / 'tests/runtime'))
@@ -54,6 +91,15 @@ class Runner(unittest.TestCase):
         self.assertEqual((rows[3]['kv'][2], rows[3]['kv'][5]), (0, 0))
         p, rows = self.run_guest(path, '', *options[:4])
         self.assertEqual(rows[0]['kv'][0], -2)
+        # Network guests may retain feature/level access while raw PCM is unavailable.
+        init = save(0, opened) + save(1, invoke(1, 16000, 4)) + c(0)
+        event = save(2, invoke(2, 0, 64)) + save(3, invoke(3, 128, 2)) + c(0)
+        path.write_bytes(guest(imports, render, init=init, event=event))
+        p, rows = self.run_guest(path, 'tick 20\n', '--min-api-level', '6',
+                                 '--permissions', '1101', '--mic', str(wav))
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertEqual(rows[0]['kv'][:2], [-2, 0])
+        self.assertEqual(rows[1]['kv'][2:4], [64, -2])
         for flags, phase, read in [(0, 'event', invoke(3, 0, 2)),
                                    (1, 'init', invoke(3, 0, 2)),
                                    (1, 'event', invoke(3, 0, 3)),

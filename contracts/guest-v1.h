@@ -28,7 +28,8 @@ typedef struct {
 #define TINYRT_API_LEVEL_HARDWARE 3
 #define TINYRT_API_LEVEL_EXTENDED 4
 #define TINYRT_API_LEVEL_TEXT 5
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_TEXT
+#define TINYRT_API_LEVEL_NETWORK 6
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_NETWORK
 #define TINYRT_EV_ACC_DATA 13
 #define TINYRT_EV_GYRO 10
 #define TINYRT_EV_GESTURE 11
@@ -97,6 +98,13 @@ TINYRT_IMPORT(haptic_pattern) int32_t haptic_pattern(const uint16_t *steps,uint3
  * Host stops active output when the application ends. */
 TINYRT_IMPORT(haptic_pulse) int32_t haptic_pulse(uint32_t strength,uint32_t duration_ms);
 TINYRT_IMPORT(haptic_stop) int32_t haptic_stop(void);
+#define TINYRT_HTTPS_URL_MAX_BYTES 512u
+#define TINYRT_HTTPS_BODY_MAX_BYTES 8192u
+#define TINYRT_HTTPS_PENDING (-3)
+#define TINYRT_HTTPS_SHORT_BUFFER (-4)
+TINYRT_IMPORT(https_cancel) int32_t https_cancel(void);
+TINYRT_IMPORT(https_get) int32_t https_get(const char *url,uint32_t length);
+TINYRT_IMPORT(https_read) int32_t https_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(imu_config) int32_t imu_config(uint32_t rate_hz,uint32_t mask);
 TINYRT_IMPORT(imu_read) int32_t imu_read(void *dst,uint32_t length);
 /* INPUT=2, init only, lifecycle0x38/userkey0x40/motion0x80/gamepad0x100; zero legacy release. */
@@ -104,7 +112,7 @@ TINYRT_IMPORT(input_events) int32_t input_events(uint32_t mask);
 TINYRT_IMPORT(kv_get) int32_t kv_get(uint32_t key,int32_t fallback);
 TINYRT_IMPORT(kv_set) int32_t kv_set(uint32_t key,int32_t value);
 /* Level 3, MIC=64. Recording is visible to the user and ends on app teardown.
- * Reassess raw PCM permission before adding networking or audio-sized storage.
+ * With NETWORK, opening any PCM mode or reading raw PCM returns -2; LEVEL and FEATURES remain available.
  * Open in init/event: 16000 Hz, nonempty PCM|LEVEL|FEATURES flags, default gain 24 dB.
  * 0 opened, 1 busy, -2 unavailable. Close in init/event; already closed returns 0.
  * Event-only reads return bytes from a one-second FIFO, oldest items drop on overrun.

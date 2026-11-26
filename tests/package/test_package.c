@@ -63,6 +63,11 @@ int main(int argc,char **argv) {
     /* ACCESSORY is known but needs Level 4, before any module validation. */
     data[41] |= (TINYRT_PERMISSION_ACCESSORY >> 8);
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_VERIFY_FAILED);
+    data[41]=(TINYRT_PERMISSION_NETWORK >> 8);
+    data[184]=5;
+    CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_VERIFY_FAILED);
+    data[184]=6;
+    CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);
     data[41]=0;
     data[184]=1;
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);

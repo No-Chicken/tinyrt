@@ -55,6 +55,36 @@ static int32_t sim_datetime(int32_t values[9]) {
                        t->tm_wday,sim_utc_offset,sim_time_valid};
     memcpy(values,result,sizeof(result));return sim_time_valid?0:-2;
 }
+/* Offline response selected by the preview operator. Advance virtual time to
+ * finish the request so pending, cancellation and short reads are testable. */
+static uint8_t sim_https_body[TINYRT_HTTPS_BODY_MAX_BYTES];
+static uint32_t sim_https_size,sim_https_start;
+static bool sim_https_available,sim_https_active;
+
+static int32_t sim_https_get(const char *url,uint32_t length)
+{
+    (void)url;(void)length;
+    if(!sim_https_available || sim_https_active) return -2;
+    sim_https_start=now_ms_value;
+    sim_https_active=true;
+    return 0;
+}
+
+static int32_t sim_https_read(void *dst,uint32_t capacity)
+{
+    if(!sim_https_active) return -1;
+    if(now_ms_value==sim_https_start) return TINYRT_HTTPS_PENDING;
+    if(capacity<sim_https_size) return TINYRT_HTTPS_SHORT_BUFFER;
+    memcpy(dst,sim_https_body,sim_https_size);
+    sim_https_active=false;
+    return (int32_t)sim_https_size;
+}
+
+static void sim_https_cancel(void)
+{
+    sim_https_active=false;
+}
+
 static uint32_t sim_audio_bytes,sim_audio_ms;
 static int32_t sim_queue_free(void) {
     uint32_t elapsed=now_ms_value-sim_audio_ms;
@@ -95,6 +125,7 @@ static const tinyrt_device_api_t sim_device={
     .display_brightness=sim_set_brightness,.screen_keep_on=sim_set_keep_on,.audio_write=sim_write_audio,
     .audio_queue_free=sim_queue_free,.audio_tone=sim_tone,.haptic_pattern=sim_pattern,
     .acc_send=sim_acc_send,.acc_read=sim_acc_read,
+    .https_get=sim_https_get,.https_read=sim_https_read,.https_cancel=sim_https_cancel,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
     .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state
 };
@@ -260,7 +291,7 @@ static tinyrt_status_t stop_instance(tinyrt_runtime_t **rt, const char *phase) {
     return result;
 }
 static int usage(void) {
-    fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav] [--locale en|zh|ja|ko]\n"
+    fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav] [--https-response body.bin] [--locale en|zh|ja|ko]\n"
         "stdin: advance <0..60000_ms> | capture | pointer <kind> <x> <y> | key 1 <0|1> | motion <ax_mg> <ay_mg> <az_mg>\n"
         "       mic_level <peak> <rms> <flags>\n"
         "       gamepad <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <connected 0|1>\n"
@@ -274,6 +305,17 @@ int main(int argc, char **argv) {
     tinyrt_package_policy_t policy={1,15,2,100000,1};
     for (int i=2;i<argc;i+=2) {
         uint32_t value;
+        if(i+1<argc && !strcmp(argv[i],"--https-response")) {
+            FILE *body=fopen(argv[i+1],"rb");
+            if(!body) return usage();
+            sim_https_size=(uint32_t)fread(sim_https_body,1,sizeof(sim_https_body),body);
+            int extra=fgetc(body);
+            bool ok=extra==EOF && !ferror(body);
+            fclose(body);
+            if(!ok) return usage();
+            sim_https_available=true;
+            continue;
+        }
         if(i+1<argc && !strcmp(argv[i],"--mic")) {
             if(!mic_replay_file(argv[i+1])) {
                 fprintf(stderr,"Expected one valid 16000 Hz mono PCM16 WAV and valid capture metadata if present\n"); return 2;

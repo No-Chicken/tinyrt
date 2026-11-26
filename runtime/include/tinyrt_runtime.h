@@ -6,6 +6,10 @@
 extern "C" {
 #endif
 #define TINYRT_FRAME_MAX_PIXEL_BYTES (256u * 240u * 2u)
+#define TINYRT_HTTPS_URL_MAX_BYTES 512u
+#define TINYRT_HTTPS_BODY_MAX_BYTES 8192u
+#define TINYRT_HTTPS_PENDING (-3)
+#define TINYRT_HTTPS_SHORT_BUFFER (-4)
 #define TINYRT_AUDIO_MAX_BYTES 32000u
 #define TINYRT_AUDIO_SAMPLE_RATE 16000u
 #define TINYRT_HAPTIC_MAX_DURATION_MS 2000u
@@ -71,6 +75,11 @@ typedef struct {
     int32_t (*text_measure)(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
     /* locale、volume、flags，布局与 sys_info v5 一致。 */
     void (*sys_state)(uint32_t out[3]);
+    /* Nonblocking. Copy URL before returning. A successful read consumes the
+     * complete body. Cancel invalidates pending work before the next request. */
+    int32_t (*https_get)(const char *url,uint32_t length);
+    int32_t (*https_read)(void *dst,uint32_t capacity);
+    void (*https_cancel)(void);
 } tinyrt_device_api_t;
 
 typedef struct {

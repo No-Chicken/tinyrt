@@ -9,7 +9,7 @@
 | 偏移 | 字段 |
 |---|---|
 | 16 | u32 table_offset=256 |
-| 20 | u32 section_count，Level 1–4 为 1..4，Level 5 为 1..6 |
+| 20 | u32 section_count，Level 1–4 为 1..4，Level 5 起为 1..6 |
 | 24 | u32 section_entry_size=16 |
 | 28 | u32 reserved=0 |
 
@@ -26,7 +26,7 @@ offset32..151 的字段如下表；字符串 NUL 终止，NUL 后全零。offset
 
 偏移 192..255 是签名区，设备读取但不校验。SDK 仍写入 `b"TinyRT-package-v1\0" + package[:192]` 的公开标量 1 ECDSA-P256-SHA256 签名，只为让包能装到旧固件。整包身份为 SHA-256(package)，包含该区域。payload SHA-256 只覆盖 256 字节之后；包头字段没有设备端的独立保护，由整包身份和发布平台比对把关。
 
-每条 section 表项为四个 u32：`kind, flags=0, offset, size`。kind=1 Wasm、2 AOT、3 resources、4 cover、5 字库、7 本地化应用名称（5 和 7 仅 Level 5，6 保留）。按 kind 严格递增；未知、重复、乱序、空 section、溢出、重叠或非规范间隙均拒绝。至少包含 Wasm 或 AOT。Wasm 大于 8 字节；resources 为空时省略该项。
+每条 section 表项为四个 u32：`kind, flags=0, offset, size`。kind=1 Wasm、2 AOT、3 resources、4 cover、5 字库、7 本地化应用名称（5 和 7 要求 Level 5 及以上，区段类型 6 保留）。按 kind 严格递增；未知、重复、乱序、空 section、溢出、重叠或非规范间隙均拒绝。至少包含 Wasm 或 AOT。Wasm 大于 8 字节；resources 为空时省略该项。
 
 表后立即开始内容。每段 offset 必须等于上一段结尾向上对齐至 4 字节的位置；最多三个填充字节且必须全零。首段紧接表；最后一段结尾必须恰好等于 total_size，不允许末尾填充。所有边界先用减法验证再相加。
 

@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 5,
+  "api_level": 6,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -304,6 +304,41 @@
       "since_level": 1
     },
     {
+      "name": "https_cancel",
+      "signature": "()i",
+      "permission": 1024,
+      "since_level": 6,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "释放当前请求或未读响应 / discard request or unread body",
+      "errors": "0，重复取消有效 / idempotent"
+    },
+    {
+      "name": "https_get",
+      "signature": "(ii)i",
+      "permission": 1024,
+      "since_level": 6,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "单个异步 HTTPS GET，URL ≤ 512 ASCII bytes，响应 ≤ 8192 bytes / one outstanding request",
+      "errors": "0 接受，−1 URL 无效，−2 忙或离线 / accepted, invalid URL, busy or unavailable"
+    },
+    {
+      "name": "https_read",
+      "signature": "(ii)i",
+      "permission": 1024,
+      "since_level": 6,
+      "stages": [
+        "event"
+      ],
+      "limits": "一次复制完整响应，缓冲区 1..8192 bytes / whole response",
+      "errors": "≥0 响应字节数含空响应，−3 等待，−4 缓冲区小可重试，−1 请求失败或不存在 / bytes, pending, short buffer, failed or absent"
+    },
+    {
       "name": "imu_config",
       "signature": "(ii)i",
       "permission": 128,
@@ -390,7 +425,7 @@
         "init",
         "event"
       ],
-      "limits": "16000 Hz mono, flags PCM=1, LEVEL=2, FEATURES=4; at least one.",
+      "limits": "16000 Hz mono, flags PCM=1, LEVEL=2, FEATURES=4; at least one. With NETWORK, PCM returns -2.",
       "errors": "0 opened, 1 busy, -2 unavailable; invalid use traps."
     },
     {
@@ -401,7 +436,7 @@
       "stages": [
         "event"
       ],
-      "limits": "PCM flag required; PCM16 LE, 0..4096 even bytes.",
+      "limits": "PCM flag required; PCM16 LE, 0..4096 even bytes. With NETWORK, returns -2.",
       "errors": "Bytes read, 0 if empty; -2 unavailable; invalid use traps."
     },
     {
@@ -769,6 +804,10 @@
     "ACCESSORY": {
       "value": 512,
       "since_level": 4
+    },
+    "NETWORK": {
+      "value": 1024,
+      "since_level": 6
     }
   }
 }

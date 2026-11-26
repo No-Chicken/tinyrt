@@ -117,7 +117,7 @@ struct tinyrt_runtime {
     bool ready, failed, stopped, skipped, aot;
     uint32_t hardware_events, mic_flags;
     uint32_t last_accessory_send_ms;
-    bool accessory_sent;
+    bool accessory_sent, https_active;
     uint32_t log_since_ms, log_count, log_dropped;
     char error[192];
 };
@@ -416,11 +416,75 @@ static void *guest_span(tinyrt_runtime_t *r,uint32_t ptr,uint32_t size)
     }
     return wasm_runtime_addr_app_to_native(r->instance,ptr);
 }
+static bool valid_https_url(const char *url,uint32_t length)
+{
+    const unsigned prefix=sizeof("https://")-1;
+    if(length<=prefix || memcmp(url,"https://",prefix)) return false;
+    bool authority=true;
+    for(unsigned i=prefix;i<length;i++) {
+        unsigned char c=(unsigned char)url[i];
+        if(c<=0x20 || c>=0x7f || c=='\\' || c=='#') return false;
+        if(authority && (c=='/' || c=='?')) {
+            if(i==prefix) return false;
+            authority=false;
+        }
+        if(authority && (c=='@' || c=='%')) return false;
+    }
+    return true;
+}
+
+static void release_https(tinyrt_runtime_t *r)
+{
+    if(r->https_active) {
+        r->host.device->https_cancel();
+        r->https_active=false;
+    }
+}
+
+static int32_t https_cancel(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
+    if(r->callback>1) return fail(r,"invalid HTTPS cancel phase");
+    release_https(r);
+    return 0;
+}
+
+static int32_t https_get(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
+    if(r->callback>1) return fail(r,"invalid HTTPS request phase");
+    if(!length || length>TINYRT_HTTPS_URL_MAX_BYTES) return -1;
+    const char *url=guest_span(r,ptr,length);
+    if(!url || !valid_https_url(url,length)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(r->https_active || !d || !d->https_get || !d->https_read || !d->https_cancel) return -2;
+    int32_t rc=d->https_get(url,length);
+    r->https_active=rc==0;
+    return rc;
+}
+
+static int32_t https_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
+    if(r->callback!=1 || !capacity || capacity>TINYRT_HTTPS_BODY_MAX_BYTES)
+        return fail(r,"invalid HTTPS read phase or capacity");
+    if(!r->https_active) return -1;
+    void *dst=guest_span(r,ptr,capacity);
+    if(!dst) return -1;
+    int32_t rc=r->host.device->https_read(dst,capacity);
+    if(rc!=TINYRT_HTTPS_PENDING && rc!=TINYRT_HTTPS_SHORT_BUFFER) r->https_active=false;
+    return rc;
+}
+
 static int32_t mic_open(wasm_exec_env_t e,uint32_t rate,uint32_t flags)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
     if(r->callback>1 || rate!=16000 || !flags || (flags&~7u)) return fail(r,"invalid microphone open");
+    if((flags&TINYRT_MIC_PCM) && (r->policy.permissions&TINYRT_PERMISSION_NETWORK)) return -2;
     if(r->mic_flags) return 1;
     const tinyrt_device_api_t *d=r->host.device;
     if(!d || !d->mic_open || !d->mic_close) return -2;
@@ -441,6 +505,12 @@ static int32_t release_mic(tinyrt_runtime_t *r)
         r->hardware_events&=~(1u<<TINYRT_EV_MIC_LEVEL);
     }
     return result;
+}
+
+static void release_devices(tinyrt_runtime_t *r)
+{
+    release_mic(r);
+    release_https(r);
 }
 
 static int32_t mic_close(wasm_exec_env_t e)
@@ -465,6 +535,7 @@ static int32_t mic_copy(wasm_exec_env_t e,uint32_t ptr,uint32_t size,uint32_t mo
     tinyrt_runtime_t *r=context(e);
     const uint32_t stride=mode==TINYRT_MIC_PCM?2u:(uint32_t)sizeof(tinyrt_mic_frame_t);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
+    if(mode==TINYRT_MIC_PCM && (r->policy.permissions&TINYRT_PERMISSION_NETWORK)) return -2;
     if(r->callback!=1 || !(r->mic_flags&mode) || size>4096 || size%stride)
         return fail(r,"invalid microphone read");
     void *dst=size?guest_span(r,ptr,size):NULL;
@@ -757,6 +828,9 @@ static NativeSymbol natives[] = {
     { "haptic_pattern", (void *)haptic_pattern, "(ii)i", NULL },
     { "haptic_pulse", (void *)haptic_pulse, "(ii)i", NULL },
     { "haptic_stop", (void *)haptic_stop, "()i", NULL },
+    { "https_cancel", (void *)https_cancel, "()i", NULL },
+    { "https_get", (void *)https_get, "(ii)i", NULL },
+    { "https_read", (void *)https_read, "(ii)i", NULL },
     { "imu_config", (void *)imu_config, "(ii)i", NULL },
     { "imu_read", (void *)imu_read, "(ii)i", NULL },
     { "input_events", (void *)input_events, "(i)i", NULL },
@@ -776,9 +850,9 @@ static NativeSymbol natives[] = {
     { "time_local", (void *)time_local, "(ii)i", NULL },
     { "time_subscribe", (void *)time_subscribe, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -830,7 +904,8 @@ static bool u32(reader_t *r, uint32_t *out)
 }
 static bool policy_valid(const tinyrt_package_policy_t *p)
 {
-    return p && (p->min_api_level>=4 || !(p->permissions&TINYRT_PERMISSION_ACCESSORY)) && (p->min_api_level>=3 || !(p->permissions&(TINYRT_PERMISSION_MIC|TINYRT_PERMISSION_SENSOR|TINYRT_PERMISSION_SYSTEM))) && p->abi_version == 1 && !(p->permissions & ~TINYRT_PERMISSION_ALL)
+    return p && (p->min_api_level>=6 || !(p->permissions&TINYRT_PERMISSION_NETWORK))
+        && (p->min_api_level>=4 || !(p->permissions&TINYRT_PERMISSION_ACCESSORY)) && (p->min_api_level>=3 || !(p->permissions&(TINYRT_PERMISSION_MIC|TINYRT_PERMISSION_SENSOR|TINYRT_PERMISSION_SYSTEM))) && p->abi_version == 1 && !(p->permissions & ~TINYRT_PERMISSION_ALL)
         && p->max_memory_pages >= 1 && p->max_memory_pages <= tinyrt_limits_for_level(p->min_api_level).memory_pages
         && p->instruction_budget >= 1 && p->instruction_budget <= tinyrt_limits_for_level(p->min_api_level).instructions;
 }
@@ -1060,7 +1135,7 @@ tinyrt_status_t tinyrt_runtime_validate_aot(void *ctx,const tinyrt_store_io_t *i
 void tinyrt_runtime_destroy(tinyrt_runtime_t *r)
 {
     if (!r) return;
-    release_mic(r);
+    release_devices(r);
     tinyrt_gfx_resources_release(r->gfx);
     if (r->env) wasm_runtime_destroy_exec_env(r->env);
     if (r->instance) wasm_runtime_deinstantiate(r->instance);
@@ -1147,7 +1222,7 @@ static tinyrt_status_t invoke(tinyrt_runtime_t *r, unsigned function, uint32_t a
         uint8_t stack_marker;
         uintptr_t low=(uintptr_t)os_thread_get_stack_boundary(),current=(uintptr_t)&stack_marker;
         if(!low || low>=current || current-low<=WASM_STACK_GUARD_SIZE) {
-            release_mic(r);
+            release_devices(r);
             r->failed=true;snprintf(r->error,sizeof(r->error),"native stack boundary unavailable");
             return TINYRT_INVALID_ARGUMENT;
         }
@@ -1157,7 +1232,7 @@ static tinyrt_status_t invoke(tinyrt_runtime_t *r, unsigned function, uint32_t a
         tinyrt_status_t status = r->guard.arm(r->guard.ctx, cancel_callback, r, r->guard.timeout_ms);
         if (status != TINYRT_OK) {
             r->failed = true;
-            release_mic(r);
+            release_devices(r);
             snprintf(r->error, sizeof(r->error), "callback guard could not start");
             return status;
         }
@@ -1173,7 +1248,7 @@ static tinyrt_status_t invoke(tinyrt_runtime_t *r, unsigned function, uint32_t a
         snprintf(r->error, sizeof(r->error), "guest callback cancelled");
     }
     if (!ok || r->failed || (int32_t)argv[0] != 0) {
-        release_mic(r);
+        release_devices(r);
         const char *exception = wasm_runtime_get_exception(r->instance);
         if (!r->failed) snprintf(r->error, sizeof(r->error), "%s", exception ? exception : "guest returned failure");
         r->failed = true;
@@ -1219,7 +1294,7 @@ tinyrt_status_t tinyrt_runtime_stop(tinyrt_runtime_t *r)
     if (!r->ready) return TINYRT_INVALID_ARGUMENT;
     if (r->stopped) return TINYRT_OK;
     r->stopped = true;
-    release_mic(r);
+    release_devices(r);
     if (!r->functions[3]) return TINYRT_OK;
     uint32_t argv[1] = { 0 };
     return invoke(r,3,0,argv);
@@ -1242,7 +1317,7 @@ tinyrt_status_t tinyrt_runtime_render(tinyrt_runtime_t *r, tinyrt_frame_t *out)
     r->frame = NULL;
     if (r->gfx_rejected || r->gfx_open) { if(out->count && out->commands[0].kind==TINYRT_DRAW_RASTER)tinyrt_frame_release(out); out->count=0;return TINYRT_INVALID_ARGUMENT; }
     if (status == TINYRT_OK && !out->count && !r->skipped) {
-        release_mic(r);
+        release_devices(r);
         fail(r, "empty frame");
         status = TINYRT_VERIFY_FAILED;
     }

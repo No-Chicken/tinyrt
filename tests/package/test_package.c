@@ -7,6 +7,7 @@ static unsigned checks, failures;
 static uint8_t data[TINYRT_STORE_MAX_PACKAGE_SIZE+512];
 static uint32_t data_size,read_calls,fail_read,bad_reads,wasm_calls,expected_wasm_offset=288;
 static tinyrt_status_t wasm_result;
+static uint32_t expected_permissions=15;
 static uint32_t aot_calls,expected_aot_offset=576;
 static tinyrt_status_t aot_result=TINYRT_OK;
 static const uint32_t base=17;
@@ -22,7 +23,7 @@ static tinyrt_status_t read_data(void *ctx,uint32_t off,void *out,uint32_t n) {
 static tinyrt_status_t wasm_stub(void *ctx,const tinyrt_store_io_t *io,
     uint32_t off,uint32_t n,const tinyrt_package_policy_t *p) {
     (void)ctx; (void)io; ++wasm_calls;
-    CHECK(off==base+expected_wasm_offset && n==15 && p->permissions==15 && p->max_memory_pages==8);
+    CHECK(off==base+expected_wasm_offset && n==15 && p->permissions==expected_permissions && p->max_memory_pages==8);
     return wasm_result;
 }
 static tinyrt_status_t aot_stub(void *ctx,const tinyrt_store_io_t *io,uint32_t off,uint32_t n,
@@ -67,7 +68,9 @@ int main(int argc,char **argv) {
     data[184]=5;
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_VERIFY_FAILED);
     data[184]=6;
+    expected_permissions=15 | TINYRT_PERMISSION_NETWORK;
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);
+    expected_permissions=15;
     data[41]=0;
     data[184]=1;
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);

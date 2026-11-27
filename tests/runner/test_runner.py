@@ -44,18 +44,29 @@ class Runner(unittest.TestCase):
                  + save(6, c(128) + b'\x2d\0\0') + save(7, get) + save(8, read)
                  + save(9, invoke(3)) + save(10, read) + save(11, get) + c(0))
         path.write_bytes(guest(imports, invoke(0, 0), init=init, event=event, payload=url+userinfo))
-        options = ['--min-api-level', '6', '--permissions', '1037', '--https-response', str(fixture)]
-        p, rows = self.run_guest(path, 'tick 100\nrestart\n', *options)
-        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
-        self.assertEqual(rows[0]['kv'][:3], [-1, 0, -2])
-        self.assertEqual(rows[1]['kv'][3:12], [-4, 2, -1, ord('{'), 0, -3, 0, -1, 0])
-        self.assertEqual(rows[2]['kv'][1], 0)  # restart cancelled the unread request
-        p, rows = self.run_guest(path, '', *options[:4])
+        legacy = ['--min-api-level', '6', '--permissions', '1037', '--https-response', str(fixture)]
+        p, rows = self.run_guest(path, '', *legacy)
+        self.assertEqual(p.returncode, 0, p.stderr+p.stdout)
         self.assertEqual(rows[0]['kv'][1], -2)
         for level, mask in [('5','1037'), ('6','13')]:
             p, rows = self.run_guest(path, '', '--min-api-level',level,'--permissions',mask)
-            self.assertNotEqual(rows[0]['status'], 0)
+            self.assertNotEqual(p.returncode, 0)
             self.assertEqual(rows[0]['phase'], 'create')
+
+        imports.append(('wifi_configure', 4))
+        configure = invoke(5, len(url)+len(userinfo), 4, 0, 0)
+        init = save(12, get) + save(13, configure) + init
+        path.write_bytes(guest(imports, invoke(0, 0), init=init, event=event, payload=url+userinfo+b'Test'))
+        options = ['--min-api-level', '7', '--permissions', '3085', '--https-response', str(fixture)]
+        p, rows = self.run_guest(path, 'tick 100\nrestart\nreboot\n', *options)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertEqual(rows[0]['kv'][:3], [-1, 0, -2])
+        self.assertEqual(rows[1]['kv'][3:12], [-4, 2, -1, ord('{'), 0, -3, 0, -1, 0])
+        for row in (rows[0], rows[2], rows[3]):
+            self.assertEqual(row['kv'][12:14], [-2, 0])  # no inherited profile, then configured
+            self.assertEqual(row['kv'][1], 0)
+        p, rows = self.run_guest(path, '', *options[:4])
+        self.assertEqual(rows[0]['kv'][1], -2)
 
     def test_wifi_configuration_boundaries_and_permissions(self):
         sys.path.insert(0, str(ROOT/'tests/runtime'))
@@ -85,7 +96,7 @@ class Runner(unittest.TestCase):
                 configure(0,1,32,65), configure(0,1,33,64), configure(96,2,0,0),
                 configure(0,1,90,8), call(2), forget, call(2)]
         init=b''.join(save(i,expr) for i,expr in enumerate(checks))+c(0)
-        for options,initial,saved in [((),0,1), (('--https-response',str(fixture)),2,2)]:
+        for options,initial,saved in [((),0,1), (('--https-response',str(fixture)),0,2)]:
             p,rows=run(init, options=options)
             self.assertEqual(p.returncode,0,p.stderr+p.stdout)
             self.assertEqual(rows[0]['kv'][:16],[initial,0,saved,0,0,0,-1,-1,-1,-1,-1,-1,-1,saved,0,0])

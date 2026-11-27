@@ -325,7 +325,7 @@
         "event"
       ],
       "limits": "单个异步 HTTPS GET，URL ≤ 512 ASCII bytes，响应 ≤ 8192 bytes / one outstanding request",
-      "errors": "0 接受，−1 URL 无效，−2 忙或离线 / accepted, invalid URL, busy or unavailable"
+      "errors": "0 接受，−1 URL 无效，−2 本会话无凭据、忙或离线 / accepted, invalid URL, no session credentials or unavailable"
     },
     {
       "name": "https_read",
@@ -536,8 +536,8 @@
         "init",
         "event"
       ],
-      "limits": "SSID 1..32 bytes. Password 0 or 8..63 bytes, or 64 ASCII hex digits. No embedded NUL. Two zero lengths forget the saved network. Zero-length fields ignore the pointer.",
-      "errors": "0 已接受保存或清除请求，后续事件轮询 wifi_status / accepted, poll wifi_status on subsequent events；−1 参数无效 / invalid；−2 忙或不可用 / busy or unavailable；越界地址或调用阶段错误触发 trap / invalid span or stage traps"
+      "limits": "SSID 1..32 bytes. Password 0 or 8..63 bytes, or 64 ASCII hex digits. No embedded NUL. Two zero lengths clear the current session. The host keeps credentials only in session RAM. Zero-length fields ignore the pointer.",
+      "errors": "0 本会话已配置或清除 / applied to current session；−1 参数无效 / invalid；−2 忙或不可用 / busy or unavailable；越界地址或调用阶段错误触发 trap / invalid span or stage traps"
     },
     {
       "name": "wifi_status",
@@ -548,8 +548,8 @@
         "init",
         "event"
       ],
-      "limits": "读取配置写入和连接状态 / configuration write and connection status",
-      "errors": "0 未配置 / unconfigured；1 已保存但未连接 / saved, offline；2 已连接 / online；3 正在保存或清除 / write pending；−2 最近写入失败或服务不可用 / last write failed or service unavailable；调用阶段错误触发 trap / wrong stage traps"
+      "limits": "读取当前应用会话的连接状态 / current session only",
+      "errors": "0 未配置 / unconfigured；1 已配置但未连接 / configured, offline；2 已连接 / online；−2 服务不可用 / unavailable；调用阶段错误触发 trap / wrong stage traps"
     }
   ],
   "exports": [

@@ -45,16 +45,14 @@ integer columns use the units in `tinyrt_mic_frame_t` without rescaling. Both to
 EEDB playback, settling and overrun sample intervals from the adjacent JSON sidecar.
 CSV timestamps use its capture start time. The runner uses virtual time.
 
-The Level 7 runner simulates Wi-Fi configuration in memory. It starts
-unconfigured. It completes accepted configuration requests immediately, so a
-save yields status 1 (saved, offline). A host writing persistent storage can
-return status 3 while saving or clearing, and −2 if persistence failed.
-Applications poll status on later events after `wifi_configure` accepts a
-request. Supplying
-`--https-response body.bin` starts with a configured online network and
-supplies that body for GET requests. Forgetting credentials sets status 0
-and disables new GETs until configuration is saved again. The runner retains
-only the configured flag and never records the SSID or password.
+Every app session starts without Wi-Fi credentials. A Level 7 guest can use
+`wifi_configure` to supply credentials for its current session. Its status is
+1 (configured, offline) in the default runner or 2 when a local response was
+provided with `--https-response body.bin`. The fixture supplies only a body.
+A GET before configuration returns -2, including for existing Level 6 guests.
+The runner retains only the configured flag and resets it on teardown.
+Apps that want to remember credentials can use their own STORAGE blob and
+configure Wi-Fi again at startup.
 
 ## Repository boundaries
 

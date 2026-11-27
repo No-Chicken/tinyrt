@@ -17,6 +17,55 @@ static tinyrt_status_t read_bytes(void*c,uint32_t o,void*b,uint32_t n){(void)c;i
 static tinyrt_status_t io_fail(void*c,uint32_t o,void*b,uint32_t n){(void)c;(void)o;(void)b;(void)n;return TINYRT_IO_ERROR;}
 static void rejects(void){const char* names[]={"unknown","wasi","nomax","shared","huge","ctor","post","start","badsig","malformed","bulkfill","bulkcopy","bulkinit","datadrop","tablecopy","tablefill"};tinyrt_store_io_t io={0};io.read=read_bytes;for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){fixture(names[i]);CHECK(tinyrt_runtime_validate_wasm(NULL,&io,0,size,&policy)==TINYRT_VERIFY_FAILED);}fixture("valid");CHECK(tinyrt_runtime_validate_wasm(NULL,&io,0,size,&policy)==TINYRT_OK);io.read=io_fail;CHECK(tinyrt_runtime_validate_wasm(NULL,&io,0,size,&policy)==TINYRT_IO_ERROR);}
 static void lifecycle(void){saved=0;size_t base=tinyrt_runtime_memory_used();for(int i=0;i<50;i++){fixture("valid");tinyrt_runtime_t*rt=NULL;CHECK(tinyrt_runtime_create(bytes,size,&policy,&host,&rt)==TINYRT_OK);if(!rt)continue;CHECK(tinyrt_runtime_memory_used()>base+65536);memset(bytes,0,size);CHECK(tinyrt_runtime_init(rt,466,466)==TINYRT_OK);CHECK(tinyrt_runtime_event(rt,1,10,20,0)==TINYRT_OK);static tinyrt_frame_t frame;memset(&frame,0xa5,sizeof(frame));CHECK(tinyrt_runtime_render(rt,&frame)==TINYRT_OK);CHECK(frame.count==3);CHECK(frame.commands[0].rgb==0x102030);CHECK(frame.commands[1].w==i+1);CHECK(!strcmp(frame.commands[2].text,"COUNT"));CHECK(saved==i+1);tinyrt_runtime_destroy(rt);CHECK(tinyrt_runtime_memory_used()==base);}}
+/* Driver state exposes a missed reset even when the new guest initially reports
+ * no credentials. Check the driver hooks directly, including cancellation order. */
+static unsigned wifi_state, wifi_resets;
+static int32_t configure_session(const char *ssid,uint32_t len,const char *password,uint32_t plen) {
+    CHECK(!wifi_state && len==3 && memcmp(ssid,"STA",3)==0 && !password && !plen);
+    wifi_state=1;
+    return 0;
+}
+static int32_t start_request(const char *url,uint32_t len) {
+    CHECK(wifi_state==1 && len==21 && memcmp(url,"https://example.test/",21)==0);
+    wifi_state=2;
+    return 0;
+}
+static int32_t read_request(void *dst,uint32_t cap) {(void)dst;(void)cap;return -3;}
+static void cancel_request(void) { CHECK(wifi_state==2); wifi_state=1; }
+static void reset_session(void) { CHECK(wifi_state==1); wifi_state=0; ++wifi_resets; }
+
+static void wifi_session_lifecycle(void) {
+    const tinyrt_device_api_t device={.wifi_configure=configure_session,.wifi_reset=reset_session,
+        .https_get=start_request,.https_read=read_request,.https_cancel=cancel_request};
+    const tinyrt_package_policy_t app_policy={1,TINYRT_PERMISSION_WIFI_CONFIG|TINYRT_PERMISSION_NETWORK,2,100000,7};
+    const tinyrt_runtime_host_t app_host={.device=&device};
+    tinyrt_store_io_t io={.read=read_bytes};
+    enum { UNINITIALIZED, INIT_TRAP, RENDER_TRAP, STOP, DESTROY };
+    for(unsigned mode=UNINITIALIZED;mode<=DESTROY;mode++) {
+        fixture(mode==INIT_TRAP ? "wifi_init_trap" : "wifi_lifetime");
+        unsigned before=wifi_resets;
+        CHECK(tinyrt_runtime_validate_wasm(NULL,&io,0,size,&app_policy)==TINYRT_OK);
+        tinyrt_runtime_t *rt=NULL;
+        CHECK(tinyrt_runtime_create(bytes,size,&app_policy,&app_host,&rt)==TINYRT_OK);
+        if(!rt) continue;
+        if(mode!=UNINITIALIZED) {
+            tinyrt_status_t rc=tinyrt_runtime_init(rt,466,466);
+            CHECK(rc==(mode==INIT_TRAP ? TINYRT_VERIFY_FAILED : TINYRT_OK));
+            CHECK(wifi_state==(mode==INIT_TRAP ? 0u : 2u));
+            if(mode==RENDER_TRAP) {
+                static tinyrt_frame_t frame;
+                CHECK(tinyrt_runtime_render(rt,&frame)==TINYRT_VERIFY_FAILED);
+                CHECK(!wifi_state);
+            } else if(mode==STOP) {
+                CHECK(tinyrt_runtime_stop(rt)==TINYRT_OK);
+                CHECK(!wifi_state);
+            }
+        }
+        tinyrt_runtime_destroy(rt);
+        CHECK(!wifi_state && wifi_resets==before+(mode!=UNINITIALIZED));
+    }
+}
+
 static void divide_by_zero(void) {
     fixture("divide");
     tinyrt_runtime_t *rt=NULL;
@@ -64,4 +113,4 @@ static void legacy_packages(void)
     }
 }
 
-int main(void){CHECK(tinyrt_runtime_system_init()==TINYRT_OK);rejects();lifecycle();runtime_failures();fixture("valid");tinyrt_runtime_t*rt=NULL;tinyrt_package_policy_t p=policy;p.permissions=0;CHECK(tinyrt_runtime_create(bytes,size,&p,&host,&rt)==TINYRT_VERIFY_FAILED);CHECK(rt==NULL);examples();legacy_packages();free(bytes);tinyrt_runtime_system_shutdown();CHECK(tinyrt_runtime_memory_used()==0);printf("runtime checks=%d failures=%d\n",checks,failures);return failures?1:0;}
+int main(void){CHECK(tinyrt_runtime_system_init()==TINYRT_OK);rejects();lifecycle();wifi_session_lifecycle();runtime_failures();fixture("valid");tinyrt_runtime_t*rt=NULL;tinyrt_package_policy_t p=policy;p.permissions=0;CHECK(tinyrt_runtime_create(bytes,size,&p,&host,&rt)==TINYRT_VERIFY_FAILED);CHECK(rt==NULL);examples();legacy_packages();free(bytes);tinyrt_runtime_system_shutdown();CHECK(tinyrt_runtime_memory_used()==0);printf("runtime checks=%d failures=%d\n",checks,failures);return failures?1:0;}

@@ -80,11 +80,13 @@ typedef struct {
     int32_t (*https_get)(const char *url,uint32_t length);
     int32_t (*https_read)(void *dst,uint32_t capacity);
     void (*https_cancel)(void);
-    /* Borrowed spans, without terminators. Copy any queued data before returning.
-     * Both lengths zero request removal. Return 0 for acceptance; status reports
-     * 3 during persistence, -2 on failure or unavailability, otherwise 0/1/2. */
+    /* Borrowed spans, without terminators. Copy into session RAM before returning.
+     * Both lengths zero clear the session. On failure preserve the previous profile.
+     * Reset discards the owning session's profile even if a cancelled worker is
+     * retiring. It must never wait for network I/O or persist credentials. */
     int32_t (*wifi_configure)(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
     int32_t (*wifi_status)(void);
+    void (*wifi_reset)(void);
 } tinyrt_device_api_t;
 
 typedef struct {

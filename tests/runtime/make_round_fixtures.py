@@ -71,6 +71,13 @@ def fixtures():
         result[name+"_init"] = guest(imports, clear+c(0), init=code(args,index)+c(0))
         result[name+"_event"] = guest(imports, clear+c(0), event=code(args,index)+c(0))
         result[name+"_noclear"] = guest(imports, code(args,index)+c(0))
+    # A live request and session credentials must be released, in that order,
+    # on teardown, including a trap before init or render returns.
+    wifi_imports = [("wifi_configure", 4), ("https_get", 2)]
+    url = b"https://example.test/"
+    acquire = code([len(url), 3, 0, 0], 0) + code([0, len(url)], 1)
+    result["wifi_lifetime"] = guest(wifi_imports, b"\x00", init=acquire+c(0), payload=url+b"STA")
+    result["wifi_init_trap"] = guest(wifi_imports, c(0), init=acquire+b"\x00", payload=url+b"STA")
     stop_imports = [("draw_clear", 1), ("kv_set", 2)]
     write = c(0) + c(77) + call(1) + b"\x1a"
     failed_write = c(0) + c(999) + call(1) + b"\x1a"

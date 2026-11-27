@@ -59,25 +59,30 @@ static int32_t sim_datetime(int32_t values[9]) {
  * finish the request so pending, cancellation and short reads are testable. */
 static uint8_t sim_https_body[TINYRT_HTTPS_BODY_MAX_BYTES];
 static uint32_t sim_https_size,sim_https_start;
-static bool sim_https_available,sim_https_active,sim_wifi_saved;
+static bool sim_https_available,sim_https_active,sim_wifi_configured;
 
 static int32_t sim_wifi_configure(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len)
 {
     (void)ssid;(void)password;(void)password_len;
-    sim_wifi_saved=ssid_len!=0;
+    sim_wifi_configured=ssid_len!=0;
     return 0;
+}
+
+static void sim_wifi_reset(void)
+{
+    sim_wifi_configured=false;
 }
 
 static int32_t sim_wifi_status(void)
 {
-    if(!sim_wifi_saved) return 0;
+    if(!sim_wifi_configured) return 0;
     return sim_https_available ? 2 : 1;
 }
 
 static int32_t sim_https_get(const char *url,uint32_t length)
 {
     (void)url;(void)length;
-    if(!sim_https_available || !sim_wifi_saved || sim_https_active) return -2;
+    if(!sim_https_available || !sim_wifi_configured || sim_https_active) return -2;
     sim_https_start=now_ms_value;
     sim_https_active=true;
     return 0;
@@ -138,7 +143,7 @@ static const tinyrt_device_api_t sim_device={
     .display_brightness=sim_set_brightness,.screen_keep_on=sim_set_keep_on,.audio_write=sim_write_audio,
     .audio_queue_free=sim_queue_free,.audio_tone=sim_tone,.haptic_pattern=sim_pattern,
     .acc_send=sim_acc_send,.acc_read=sim_acc_read,
-    .wifi_configure=sim_wifi_configure,.wifi_status=sim_wifi_status,
+    .wifi_configure=sim_wifi_configure,.wifi_status=sim_wifi_status,.wifi_reset=sim_wifi_reset,
     .https_get=sim_https_get,.https_read=sim_https_read,.https_cancel=sim_https_cancel,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
     .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state
@@ -328,7 +333,6 @@ int main(int argc, char **argv) {
             fclose(body);
             if(!ok) return usage();
             sim_https_available=true;
-            sim_wifi_saved=true;
             continue;
         }
         if(i+1<argc && !strcmp(argv[i],"--mic")) {

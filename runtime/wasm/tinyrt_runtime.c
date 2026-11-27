@@ -117,7 +117,7 @@ struct tinyrt_runtime {
     bool ready, failed, stopped, skipped, aot;
     uint32_t hardware_events, mic_flags;
     uint32_t last_accessory_send_ms;
-    bool accessory_sent, https_active;
+    bool accessory_sent, https_active, wifi_configured;
     uint32_t log_since_ms, log_count, log_dropped;
     char error[192];
 };
@@ -475,7 +475,14 @@ static int32_t wifi_configure(wasm_exec_env_t e,uint32_t ssid_ptr,uint32_t ssid_
     if(password_len==64 && !wifi_hex_psk(password)) return -1;
 
     const tinyrt_device_api_t *d=r->host.device;
-    return d && d->wifi_configure ? d->wifi_configure(ssid,ssid_len,password,password_len) : -2;
+    if(!d || !d->wifi_configure || !d->wifi_reset) return -2;
+    if(!ssid_len) {
+        if(!r->wifi_configured) return 0;
+        release_https(r);
+    } else if(r->https_active) return -2;
+    int32_t result=d->wifi_configure(ssid,ssid_len,password,password_len);
+    if(!result) r->wifi_configured=ssid_len!=0;
+    return result;
 }
 
 static int32_t wifi_status(wasm_exec_env_t e)
@@ -484,7 +491,8 @@ static int32_t wifi_status(wasm_exec_env_t e)
     if(!permission(r,TINYRT_PERMISSION_WIFI_CONFIG)) return -1;
     if(r->callback>1) return fail(r,"invalid Wi-Fi status phase");
     const tinyrt_device_api_t *d=r->host.device;
-    return d && d->wifi_status ? d->wifi_status() : -2;
+    if(!d || !d->wifi_status) return -2;
+    return r->wifi_configured ? d->wifi_status() : 0;
 }
 
 static int32_t https_get(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
@@ -496,7 +504,7 @@ static int32_t https_get(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
     const char *url=guest_span(r,ptr,length);
     if(!url || !valid_https_url(url,length)) return -1;
     const tinyrt_device_api_t *d=r->host.device;
-    if(r->https_active || !d || !d->https_get || !d->https_read || !d->https_cancel) return -2;
+    if(!r->wifi_configured || r->https_active || !d || !d->https_get || !d->https_read || !d->https_cancel) return -2;
     int32_t rc=d->https_get(url,length);
     r->https_active=rc==0;
     return rc;
@@ -546,8 +554,12 @@ static int32_t release_mic(tinyrt_runtime_t *r)
 
 static void release_devices(tinyrt_runtime_t *r)
 {
-    release_mic(r);
     release_https(r);
+    if(r->wifi_configured) {
+        r->host.device->wifi_reset();
+        r->wifi_configured=false;
+    }
+    release_mic(r);
 }
 
 static int32_t mic_close(wasm_exec_env_t e)

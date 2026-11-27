@@ -157,6 +157,8 @@ TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 TINYRT_IMPORT(text_measure) int32_t text_measure(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
 TINYRT_IMPORT(time_local) int32_t time_local(void *dst,uint32_t length);
 TINYRT_IMPORT(time_subscribe) int32_t time_subscribe(uint32_t flags);
+#define TINYRT_WIFI_CONFIG_PENDING 3
+/* A zero return accepts the requested change. Check wifi_status in a later event. */
 TINYRT_IMPORT(wifi_configure) int32_t wifi_configure(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
 TINYRT_IMPORT(wifi_status) int32_t wifi_status(void);
 #define TINYRT_TOUCH_RELEASE 1

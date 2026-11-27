@@ -57,6 +57,54 @@ class Runner(unittest.TestCase):
             self.assertNotEqual(rows[0]['status'], 0)
             self.assertEqual(rows[0]['phase'], 'create')
 
+    def test_wifi_configuration_boundaries_and_permissions(self):
+        sys.path.insert(0, str(ROOT/'tests/runtime'))
+        from make_fixtures import c, call
+        from make_round_fixtures import guest
+        folder = RUNNER.parent/'runner-fixtures'
+        folder.mkdir(exist_ok=True)
+        path = folder/'wifi.wasm'
+        fixture = folder/'wifi-response.bin'
+        fixture.write_bytes(b'{}')
+        imports = [('draw_clear', 1), ('wifi_configure', 4), ('wifi_status', 0), ('kv_set', 2)]
+        def configure(ssid, length, password, size):
+            return c(ssid)+c(length)+c(password)+c(size)+call(1)
+        def save(key, expr):
+            return c(key)+expr+call(3)+b'\x1a'
+        def run(init, *, mask=2053, level=7, options=(), render=None):
+            path.write_bytes(guest(imports, c(0)+call(0) if render is None else render,
+                                   init=init, payload=payload))
+            return self.run_guest(path, '', '--min-api-level',str(level),'--permissions',str(mask),*options)
+
+        # SSID at 0, hex PSK at 32, invalid hex at 96, embedded NUL at 97.
+        payload=b'S'*32 + b'0bAD'*16 + b'Z\x00'
+        forget=configure(0,0,0,0)
+        checks=[call(2), configure(0,32,0,0), call(2), configure(0,1,32,8),
+                configure(0,32,32,63), configure(0,32,32,64),
+                configure(0,33,0,0), configure(0,0,32,8), configure(0,1,32,7),
+                configure(0,1,32,65), configure(0,1,33,64), configure(96,2,0,0),
+                configure(0,1,90,8), call(2), forget, call(2)]
+        init=b''.join(save(i,expr) for i,expr in enumerate(checks))+c(0)
+        for options,initial,saved in [((),0,1), (('--https-response',str(fixture)),2,2)]:
+            p,rows=run(init, options=options)
+            self.assertEqual(p.returncode,0,p.stderr+p.stdout)
+            self.assertEqual(rows[0]['kv'][:16],[initial,0,saved,0,0,0,-1,-1,-1,-1,-1,-1,-1,saved,0,0])
+
+        # An import cannot borrow the HTTPS permission or claim an earlier level.
+        for mask,level in [(1029,7),(2053,6)]:
+            p,rows=run(c(0),mask=mask,level=level)
+            self.assertNotEqual(p.returncode,0)
+            self.assertEqual(rows[0]['phase'],'create')
+
+        for init in [configure(65535,2,32,8),configure(0,1,65535,8)]:
+            p,rows=run(init)
+            self.assertNotEqual(p.returncode,0)
+            self.assertIn('guest buffer outside linear memory',rows[0]['error'])
+        for render in [call(2),forget]:
+            p,rows=run(c(0),render=render)
+            self.assertNotEqual(p.returncode,0)
+            self.assertIn('phase',rows[0]['error'])
+
     def test_microphone_virtual_time_and_import_guards(self):
         import struct, wave
         sys.path.insert(0, str(ROOT / 'tests/runtime'))

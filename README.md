@@ -45,6 +45,13 @@ integer columns use the units in `tinyrt_mic_frame_t` without rescaling. Both to
 EEDB playback, settling and overrun sample intervals from the adjacent JSON sidecar.
 CSV timestamps use its capture start time. The runner uses virtual time.
 
+The Level 7 runner simulates Wi-Fi configuration in memory. It starts
+unconfigured. Saving a network yields status 1 (saved, offline). Supplying
+`--https-response body.bin` starts with a configured online network and
+supplies that body for GET requests. Forgetting credentials sets status 0
+and disables new GETs until configuration is saved again. The runner retains
+only the configured flag and never records the SSID or password.
+
 ## Repository boundaries
 
 `contracts/guest-v1.h` and JSON contracts are authoritative. The SDK generates

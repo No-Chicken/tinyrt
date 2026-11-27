@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 6,
+  "api_level": 7,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -526,6 +526,30 @@
       ],
       "limits": "0 取消 / disable, 1 分钟事件 / minute events",
       "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+    },
+    {
+      "name": "wifi_configure",
+      "signature": "(iiii)i",
+      "permission": 2048,
+      "since_level": 7,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "SSID 1..32 bytes. Password 0 or 8..63 bytes, or 64 ASCII hex digits. No embedded NUL. Two zero lengths forget the saved network. Zero-length fields ignore the pointer.",
+      "errors": "0 已保存或清除 / saved or cleared；−1 参数无效 / invalid；−2 忙或不可用 / busy or unavailable；越界地址或调用阶段错误触发 trap / invalid span or stage traps"
+    },
+    {
+      "name": "wifi_status",
+      "signature": "()i",
+      "permission": 2048,
+      "since_level": 7,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "仅读取连接状态 / status only",
+      "errors": "0 未配置 / unconfigured；1 已保存但未连接 / saved, offline；2 已连接 / online；−2 不可用 / unavailable；调用阶段错误触发 trap / wrong stage traps"
     }
   ],
   "exports": [
@@ -808,6 +832,10 @@
     "NETWORK": {
       "value": 1024,
       "since_level": 6
+    },
+    "WIFI_CONFIG": {
+      "value": 2048,
+      "since_level": 7
     }
   }
 }

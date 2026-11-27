@@ -450,6 +450,43 @@ static int32_t https_cancel(wasm_exec_env_t e)
     return 0;
 }
 
+static bool wifi_hex_psk(const char *password)
+{
+    for(unsigned i=0;i<64;i++) {
+        char c=password[i];
+        if(!((c>='0' && c<='9') || (c>='A' && c<='F') || (c>='a' && c<='f'))) return false;
+    }
+    return true;
+}
+
+static int32_t wifi_configure(wasm_exec_env_t e,uint32_t ssid_ptr,uint32_t ssid_len,
+                              uint32_t password_ptr,uint32_t password_len)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_WIFI_CONFIG)) return -1;
+    if(r->callback>1) return fail(r,"invalid Wi-Fi configuration phase");
+    if(ssid_len>32 || (!ssid_len && password_len) || password_len>64 ||
+       (password_len && password_len<8)) return -1;
+
+    const char *ssid=ssid_len ? guest_span(r,ssid_ptr,ssid_len) : NULL;
+    if(ssid_len && (!ssid || memchr(ssid,0,ssid_len))) return -1;
+    const char *password=password_len ? guest_span(r,password_ptr,password_len) : NULL;
+    if(password_len && (!password || memchr(password,0,password_len))) return -1;
+    if(password_len==64 && !wifi_hex_psk(password)) return -1;
+
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->wifi_configure ? d->wifi_configure(ssid,ssid_len,password,password_len) : -2;
+}
+
+static int32_t wifi_status(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_WIFI_CONFIG)) return -1;
+    if(r->callback>1) return fail(r,"invalid Wi-Fi status phase");
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->wifi_status ? d->wifi_status() : -2;
+}
+
 static int32_t https_get(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
 {
     tinyrt_runtime_t *r=context(e);
@@ -848,11 +885,13 @@ static NativeSymbol natives[] = {
     { "sys_info", (void *)sys_info, "(ii)i", NULL },
     { "text_measure", (void *)text_measure, "(iiiii)i", NULL },
     { "time_local", (void *)time_local, "(ii)i", NULL },
-    { "time_subscribe", (void *)time_subscribe, "(i)i", NULL }
+    { "time_subscribe", (void *)time_subscribe, "(i)i", NULL },
+    { "wifi_configure", (void *)wifi_configure, "(iiii)i", NULL },
+    { "wifi_status", (void *)wifi_status, "()i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1, 4, 0 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8, 2048, 2048 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3, 7, 7 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -904,7 +943,8 @@ static bool u32(reader_t *r, uint32_t *out)
 }
 static bool policy_valid(const tinyrt_package_policy_t *p)
 {
-    return p && (p->min_api_level>=6 || !(p->permissions&TINYRT_PERMISSION_NETWORK))
+    return p && (p->min_api_level>=7 || !(p->permissions&TINYRT_PERMISSION_WIFI_CONFIG))
+        && (p->min_api_level>=6 || !(p->permissions&TINYRT_PERMISSION_NETWORK))
         && (p->min_api_level>=4 || !(p->permissions&TINYRT_PERMISSION_ACCESSORY)) && (p->min_api_level>=3 || !(p->permissions&(TINYRT_PERMISSION_MIC|TINYRT_PERMISSION_SENSOR|TINYRT_PERMISSION_SYSTEM))) && p->abi_version == 1 && !(p->permissions & ~TINYRT_PERMISSION_ALL)
         && p->max_memory_pages >= 1 && p->max_memory_pages <= tinyrt_limits_for_level(p->min_api_level).memory_pages
         && p->instruction_budget >= 1 && p->instruction_budget <= tinyrt_limits_for_level(p->min_api_level).instructions;

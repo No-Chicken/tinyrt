@@ -29,7 +29,8 @@ typedef struct {
 #define TINYRT_API_LEVEL_EXTENDED 4
 #define TINYRT_API_LEVEL_TEXT 5
 #define TINYRT_API_LEVEL_NETWORK 6
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_NETWORK
+#define TINYRT_API_LEVEL_WIFI_CONFIG 7
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_WIFI_CONFIG
 #define TINYRT_EV_ACC_DATA 13
 #define TINYRT_EV_GYRO 10
 #define TINYRT_EV_GESTURE 11
@@ -156,6 +157,8 @@ TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 TINYRT_IMPORT(text_measure) int32_t text_measure(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
 TINYRT_IMPORT(time_local) int32_t time_local(void *dst,uint32_t length);
 TINYRT_IMPORT(time_subscribe) int32_t time_subscribe(uint32_t flags);
+TINYRT_IMPORT(wifi_configure) int32_t wifi_configure(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
+TINYRT_IMPORT(wifi_status) int32_t wifi_status(void);
 #define TINYRT_TOUCH_RELEASE 1
 #define TINYRT_CLOCK_EVENT 2
 #define TINYRT_TOUCH_PRESS 3

@@ -1,5 +1,9 @@
 # TinyRT core 更新记录
 
+## 0.4.3 — 2026-11-27
+
+- API Level 7 增加独立的 WIFI_CONFIG 权限，用于配置 Wi-Fi 和查询连接状态。
+
 ## 0.4.2 — 2026-11-26
 
 - 新增 ABI 1 Level 6 的 NETWORK 权限及异步 HTTPS GET、读取和取消。带网络权限的应用可读取麦克风电平和特征，原始 PCM 返回不可用。

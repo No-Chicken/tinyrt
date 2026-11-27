@@ -80,6 +80,9 @@ typedef struct {
     int32_t (*https_get)(const char *url,uint32_t length);
     int32_t (*https_read)(void *dst,uint32_t capacity);
     void (*https_cancel)(void);
+    /* Borrowed spans, without terminators. Both lengths zero clear the credentials. */
+    int32_t (*wifi_configure)(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
+    int32_t (*wifi_status)(void);
 } tinyrt_device_api_t;
 
 typedef struct {

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 #define TINYRT_PACKAGE_HEADER_SIZE 256u
 #define TINYRT_PACKAGE_ABI_VERSION 1u
-#define TINYRT_HOST_API_LEVEL 6u
+#define TINYRT_HOST_API_LEVEL 7u
 #define TINYRT_PERMISSION_DRAW 1u
 #define TINYRT_PERMISSION_INPUT 2u
 #define TINYRT_PERMISSION_STORAGE 4u
@@ -20,7 +20,8 @@ extern "C" {
 #define TINYRT_PERMISSION_SYSTEM 256u
 #define TINYRT_PERMISSION_ACCESSORY 512u
 #define TINYRT_PERMISSION_NETWORK 1024u
-#define TINYRT_PERMISSION_ALL 2047u
+#define TINYRT_PERMISSION_WIFI_CONFIG 2048u
+#define TINYRT_PERMISSION_ALL 4095u
 typedef struct {
     uint32_t abi_version, permissions, max_memory_pages, instruction_budget;
     uint32_t min_api_level; /* Zero-initialized policies use the Level 1 baseline. */

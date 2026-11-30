@@ -117,7 +117,7 @@ struct tinyrt_runtime {
     bool ready, failed, stopped, skipped, aot;
     uint32_t hardware_events, mic_flags;
     uint32_t last_accessory_send_ms;
-    bool accessory_sent, https_active, wifi_configured;
+    bool accessory_sent, https_active, wifi_configured, link_opened, text_pending;
     uint32_t log_since_ms, log_count, log_dropped;
     char error[192];
 };
@@ -554,6 +554,10 @@ static int32_t release_mic(tinyrt_runtime_t *r)
 
 static void release_devices(tinyrt_runtime_t *r)
 {
+    if(r->link_opened) {
+        r->host.device->link_close();
+        r->link_opened=false;
+    }
     release_https(r);
     if(r->wifi_configured) {
         r->host.device->wifi_reset();
@@ -668,6 +672,59 @@ static int32_t acc_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
     void *dst=size?guest_span(r,ptr,size):NULL;
     if(size && !dst) return -1;
     return r->host.device && r->host.device->acc_read?r->host.device->acc_read(dst,size):-2;
+}
+static int32_t link_open(wasm_exec_env_t e,uint32_t flags)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!(r->policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT) || flags!=1) return -1;
+    if(r->callback>1) return fail(r,"invalid link open phase");
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!d || !d->link_open || !d->link_close) return -2;
+    /* The host can close asynchronously after the advertising timeout. */
+    int32_t rc=d->link_open(flags);
+    if(!rc) r->link_opened=true;
+    return rc;
+}
+static int32_t link_close(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
+    if(r->callback>1) return fail(r,"invalid link close phase");
+    if(!r->link_opened) return 0;
+    int32_t rc=r->host.device->link_close();
+    if(!rc) r->link_opened=false;
+    return rc;
+}
+static int32_t link_status(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
+    if(r->callback>1) return fail(r,"invalid link status phase");
+    const tinyrt_device_api_t *d=r->host.device;
+    return r->link_opened && d->link_status ? d->link_status() : 0;
+}
+static int32_t text_prompt(wasm_exec_env_t e,uint32_t field,uint32_t flags,uint32_t max,uint32_t ptr,uint32_t len)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
+    if(r->callback>1) return fail(r,"invalid text prompt phase");
+    if(field>3 || flags>1 || max>128 || len>32) return -1;
+    const uint8_t *label=len ? guest_span(r,ptr,len) : NULL;
+    if(len && (!label || !utf8(label,len,false))) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->text_prompt ? d->text_prompt(field,flags,max,(const char *)label,len) : -1;
+}
+static int32_t text_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
+    if(r->callback!=1 || !r->text_pending || !r->host.device || !r->host.device->text_read) return -2;
+    uint32_t size=capacity>128 ? 128 : capacity;
+    void *dst=size ? guest_span(r,ptr,size) : NULL;
+    if(size && !dst) return -1;
+    int32_t rc=r->host.device->text_read(dst,size);
+    if(rc>=0) r->text_pending=false;
+    return rc;
 }
 static int32_t blob_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
 {
@@ -885,6 +942,9 @@ static NativeSymbol natives[] = {
     { "input_events", (void *)input_events, "(i)i", NULL },
     { "kv_get", (void *)kv_get, "(ii)i", NULL },
     { "kv_set", (void *)kv_set, "(ii)i", NULL },
+    { "link_close", (void *)link_close, "()i", NULL },
+    { "link_open", (void *)link_open, "(i)i", NULL },
+    { "link_status", (void *)link_status, "()i", NULL },
     { "mic_close", (void *)mic_close, "()i", NULL },
     { "mic_features", (void *)mic_features, "(ii)i", NULL },
     { "mic_gain", (void *)mic_gain, "(i)i", NULL },
@@ -896,14 +956,16 @@ static NativeSymbol natives[] = {
     { "screen_keep_on", (void *)screen_keep_on, "(i)i", NULL },
     { "sys_info", (void *)sys_info, "(ii)i", NULL },
     { "text_measure", (void *)text_measure, "(iiiii)i", NULL },
+    { "text_prompt", (void *)text_prompt, "(iiiii)i", NULL },
+    { "text_read", (void *)text_read, "(ii)i", NULL },
     { "time_local", (void *)time_local, "(ii)i", NULL },
     { "time_subscribe", (void *)time_subscribe, "(i)i", NULL },
     { "wifi_configure", (void *)wifi_configure, "(iiii)i", NULL },
     { "wifi_status", (void *)wifi_status, "()i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 2, 1, 4, 0 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 8, 8, 2048, 2048 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 3, 3, 7, 7 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 5, 2, 2, 1, 4, 0 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 4096, 4096, 8, 8, 2048, 2048 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 8, 8, 3, 3, 7, 7 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -955,7 +1017,8 @@ static bool u32(reader_t *r, uint32_t *out)
 }
 static bool policy_valid(const tinyrt_package_policy_t *p)
 {
-    return p && (p->min_api_level>=7 || !(p->permissions&TINYRT_PERMISSION_WIFI_CONFIG))
+    return p && (p->min_api_level>=8 || !(p->permissions&TINYRT_PERMISSION_REMOTE_INPUT))
+        && (p->min_api_level>=7 || !(p->permissions&TINYRT_PERMISSION_WIFI_CONFIG))
         && (p->min_api_level>=6 || !(p->permissions&TINYRT_PERMISSION_NETWORK))
         && (p->min_api_level>=4 || !(p->permissions&TINYRT_PERMISSION_ACCESSORY)) && (p->min_api_level>=3 || !(p->permissions&(TINYRT_PERMISSION_MIC|TINYRT_PERMISSION_SENSOR|TINYRT_PERMISSION_SYSTEM))) && p->abi_version == 1 && !(p->permissions & ~TINYRT_PERMISSION_ALL)
         && p->max_memory_pages >= 1 && p->max_memory_pages <= tinyrt_limits_for_level(p->min_api_level).memory_pages
@@ -1015,7 +1078,8 @@ static bool module_policy(wasm_module_t module, const tinyrt_package_policy_t *p
             if (!strcmp(import.name, natives[j].symbol)) break;
         if (j == sizeof(natives) / sizeof(*natives) || !signature(import.u.func_type, arity[j])
             || since_level[j] > (policy->min_api_level ? policy->min_api_level : 1u)
-            || (required_permission[j] && !(policy->permissions & required_permission[j]))) return false;
+            || (required_permission[j] && !(policy->permissions & required_permission[j])
+                && strcmp(import.name,"link_open"))) return false;
     }
     unsigned found = 0;
     count = wasm_runtime_get_export_count(module);
@@ -1319,7 +1383,7 @@ tinyrt_status_t tinyrt_runtime_init(tinyrt_runtime_t *r, int32_t width, int32_t 
 }
 tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t x, int32_t y, int32_t arg)
 {
-    if (!r || !r->ready || r->stopped || kind < 1 || kind > 13) return TINYRT_INVALID_ARGUMENT;
+    if (!r || !r->ready || r->stopped || kind < 1 || kind > 15) return TINYRT_INVALID_ARGUMENT;
     if (r->failed) return TINYRT_VERIFY_FAILED;
     if(kind==7 && (r->hardware_events&(1u<<7))) {
         if(!(r->policy.permissions&TINYRT_PERMISSION_SENSOR)) return TINYRT_INVALID_ARGUMENT;
@@ -1329,7 +1393,10 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
     if ((kind==10 || kind==11) && !(r->policy.permissions&TINYRT_PERMISSION_SENSOR)) return TINYRT_INVALID_ARGUMENT;
     if (kind==12 && !(r->policy.permissions&TINYRT_PERMISSION_CLOCK)) return TINYRT_INVALID_ARGUMENT;
     if(kind==13 && !(r->policy.permissions&TINYRT_PERMISSION_ACCESSORY)) return TINYRT_INVALID_ARGUMENT;
-    if (kind >= 3 && kind!=13 && !((r->input_events|r->hardware_events) & (1u << kind))) return TINYRT_INVALID_ARGUMENT;
+    if (kind>=14 && !(r->policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT)) return TINYRT_INVALID_ARGUMENT;
+    if (kind==14 && ((uint32_t)x>3 || (uint32_t)y>128 || (uint32_t)arg>1)) return TINYRT_INVALID_ARGUMENT;
+    if (kind==15 && ((uint32_t)x>3 || y || arg)) return TINYRT_INVALID_ARGUMENT;
+    if (kind >= 3 && kind<13 && !((r->input_events|r->hardware_events) & (1u << kind))) return TINYRT_INVALID_ARGUMENT;
     if ((kind == 1 || kind == 3 || kind == 4) && (x < 0 || y < 0 || x >= r->width || y >= r->height)) return TINYRT_INVALID_ARGUMENT;
     if (kind == 6 && (x != 1 || (y != 0 && y != 1) || arg != 0)) return TINYRT_INVALID_ARGUMENT;
     if (kind == 7 && (x < -16000 || x > 16000 || y < -16000 || y > 16000 || arg < -16000 || arg > 16000)) return TINYRT_INVALID_ARGUMENT;
@@ -1337,7 +1404,10 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
     if (kind == 8 && (((uint32_t)x & 0x00FF0000u) || ((uint32_t)arg >> 17))) return TINYRT_INVALID_ARGUMENT;
     if (kind == 2 && !(r->policy.permissions & TINYRT_PERMISSION_CLOCK)) return TINYRT_INVALID_ARGUMENT;
     uint32_t argv[] = { (uint32_t)kind, (uint32_t)x, (uint32_t)y, (uint32_t)arg };
-    return invoke(r, 1, 4, argv);
+    r->text_pending=kind==14;
+    tinyrt_status_t result=invoke(r,1,4,argv);
+    r->text_pending=false;
+    return result;
 }
 tinyrt_status_t tinyrt_runtime_stop(tinyrt_runtime_t *r)
 {

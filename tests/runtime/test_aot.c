@@ -19,7 +19,9 @@ static int32_t get(void *ctx,uint32_t k,int32_t f) {(void)ctx;(void)k;return f;}
 static tinyrt_status_t put(void *ctx,uint32_t k,int32_t v) {(void)ctx;(void)k;(void)v;return TINYRT_OK;}
 static tinyrt_package_policy_t policy={1,15,2,100000};
 static tinyrt_runtime_host_t host={NULL,get,put,now};
-static tinyrt_package_aot_profile_t profile={true,false,5,"x86_64","generic",{1}};
+static tinyrt_package_aot_profile_t profile={
+    .enabled=true,.format_version=5,.target_arch="x86_64",.target_cpu="generic",.compat_id={1}
+};
 static tinyrt_package_aot_metadata_t metadata={5,7,"x86_64","generic",{1},{1},{1},{1},{1},{1},{1}};
 static guard_t guard_state;
 static tinyrt_execution_guard_t guard={&guard_state,arm,disarm,75};

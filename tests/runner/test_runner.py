@@ -5,6 +5,36 @@ ROOT=Path(__file__).resolve().parents[2]
 RUNNER=Path(os.environ.get('TINYRT_RUNNER',str(ROOT/'build/tinyrt-run.exe')))
 FIXTURES=Path(os.environ.get('TINYRT_FIXTURE_DIR',str(ROOT/'tests/runtime/fixtures')))
 class Runner(unittest.TestCase):
+    def test_remote_input_sim(self):
+        sys.path.insert(0, str(ROOT/'tests/runtime'))
+        from make_fixtures import c, call
+        from make_round_fixtures import guest
+        folder = RUNNER.parent/'runner-fixtures'
+        folder.mkdir(exist_ok=True)
+        path = folder/'remote-input.wasm'
+        imports = [('draw_clear',1), ('link_open',1), ('link_status',0),
+                   ('text_prompt',5), ('text_read',2), ('kv_set',2)]
+        def invoke(index, *args):
+            return b''.join(c(i) for i in args) + call(index)
+        def save(key, value):
+            return c(key) + value + call(5) + b'\x1a'
+        init = save(0, invoke(2)) + save(1, invoke(1, 2)) + save(2, invoke(1, 1))
+        for key, args in enumerate([(4,0,32,0,1), (0,0,129,0,1), (0,0,32,0,33),
+                                    (0,0,32,0,2), (0,2,32,0,1), (0,0,32,0,1)], 3):
+            init += save(key, invoke(3, *args))
+        event = (save(9, invoke(2)) + save(10, invoke(4,64,1)) + save(11, invoke(4,64,32))
+                 + save(12, invoke(4,64,32)) + save(13, c(64)+b'\x2d\0\0') + c(0))
+        path.write_bytes(guest(imports, invoke(0,0), init=init+c(0), event=event, payload=b'A\n'))
+        p, rows = self.run_guest(path, 'tick 100\nlink 2\nlink 3\ntext 1 0 4142\nlink 0\n',
+                                 '--min-api-level','8','--permissions','4109')
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertEqual(rows[0]['kv'][:9], [0,-1,0,-1,-1,-1,-1,-1,0])
+        self.assertEqual(rows[1]['kv'][9:13], [1,-2,-2,-2])
+        self.assertEqual(rows[2]['kv'][9], 2)
+        self.assertEqual(rows[3]['kv'][9], 3)
+        self.assertEqual(rows[4]['kv'][9:14], [3,-1,2,-2,65])
+        self.assertEqual(rows[5]['kv'][9], 0)
+
     def test_guest_log_cannot_inject_protocol_lines(self):
         sys.path.insert(0, str(ROOT/'tests/runtime'))
         from make_fixtures import c, call

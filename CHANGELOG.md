@@ -1,5 +1,9 @@
 # TinyRT core 更新记录
 
+## 0.4.4 — 2026-11-30
+
+- API Level 8 增加 REMOTE_INPUT 权限与前台 BLE 输入窗口。应用可通过 pogo 或已认证的 BLE 会话提示字段并读取文本，窗口在应用结束或故障时关闭。
+
 ## 0.4.3 — 2026-11-27
 
 - API Level 7 增加独立的 WIFI_CONFIG 权限，用于向宿主提供本次应用运行的 Wi-Fi 凭据和查询连接状态。使用 HTTPS 的应用需更新为 Level 7 并提供会话凭据。

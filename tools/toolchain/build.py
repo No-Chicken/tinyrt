@@ -130,7 +130,7 @@ def main() -> None:
     parser.add_argument("--proxy", help="optional Git HTTPS proxy; no global Git changes")
     parser.add_argument("--resume", action="store_true", help="reuse already verified, patched sources")
     parser.add_argument("--runner-only", action="store_true",
-                        help="build and smoke-test the native runner using the core's pinned WAMR submodule")
+                        help="build and smoke-test the native runner using the core's pinned WAMR checkout")
     parser.add_argument("--source-lock", type=Path, default=ROOT / "source-lock-esp32s31.json")
     parser.add_argument("--riscv", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()

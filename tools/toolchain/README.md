@@ -31,10 +31,10 @@ python esp32/tinyrt/tools/toolchain/compile_fixtures.py --wamrc tmp/aot-toolchai
 
 ## 桌面 runner
 
-在 core 仓库根目录初始化固定 WAMR 子模块后运行以下命令。runner 构建独立于 LLVM 构建。
+在新检出的 core 仓库根目录运行以下命令。第一条命令按 `dependencies.lock.json` 获取 WAMR 到 `third_party/wamr`。该目录已有对应版本的干净源码时，从第二条开始。runner 构建独立于 LLVM 构建。
 
 ```sh
-git submodule update --init third_party/wamr
+python scripts/fetch_wamr.py
 python tools/toolchain/build.py --runner-only --work build-tools --jobs 4
 ```
 

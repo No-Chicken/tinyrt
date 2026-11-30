@@ -75,6 +75,11 @@ int main(int argc,char **argv) {
     data[184]=7;
     expected_permissions=15 | TINYRT_PERMISSION_WIFI_CONFIG;
     CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);
+    data[41]=(4096u >> 8);
+    CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_VERIFY_FAILED);
+    data[184]=8;
+    expected_permissions=15 | 4096u;
+    CHECK(tinyrt_package_inspect(&config,&io,base,data_size,&metadata)==TINYRT_OK);
     expected_permissions=15;
     data[41]=0;
     data[184]=1;

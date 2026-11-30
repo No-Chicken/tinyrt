@@ -30,7 +30,13 @@ typedef struct {
 #define TINYRT_API_LEVEL_TEXT 5
 #define TINYRT_API_LEVEL_NETWORK 6
 #define TINYRT_API_LEVEL_WIFI_CONFIG 7
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_WIFI_CONFIG
+#define TINYRT_API_LEVEL_REMOTE_INPUT 8
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_REMOTE_INPUT
+/* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo or 1 BLE. LINK: x=link_status. */
+#define TINYRT_EV_TEXT 14
+#define TINYRT_EV_LINK 15
+#define TINYRT_LINK_BLE 1u
+#define TINYRT_PROMPT_SECRET 1u
 #define TINYRT_EV_ACC_DATA 13
 #define TINYRT_EV_GYRO 10
 #define TINYRT_EV_GESTURE 11
@@ -112,6 +118,9 @@ TINYRT_IMPORT(imu_read) int32_t imu_read(void *dst,uint32_t length);
 TINYRT_IMPORT(input_events) int32_t input_events(uint32_t mask);
 TINYRT_IMPORT(kv_get) int32_t kv_get(uint32_t key,int32_t fallback);
 TINYRT_IMPORT(kv_set) int32_t kv_set(uint32_t key,int32_t value);
+TINYRT_IMPORT(link_close) int32_t link_close(void);
+TINYRT_IMPORT(link_open) int32_t link_open(uint32_t flags);
+TINYRT_IMPORT(link_status) int32_t link_status(void);
 /* Level 3, MIC=64. Recording is visible to the user and ends on app teardown.
  * With NETWORK, opening any PCM mode or reading raw PCM returns -2; LEVEL and FEATURES remain available.
  * Open in init/event: 16000 Hz, nonempty PCM|LEVEL|FEATURES flags, default gain 24 dB.
@@ -155,6 +164,8 @@ typedef struct {
 TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 /* DRAW，init/event/render。max_w=0 时不按宽度换行，out 依次为宽、高、行数。 */
 TINYRT_IMPORT(text_measure) int32_t text_measure(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
+TINYRT_IMPORT(text_prompt) int32_t text_prompt(uint32_t field,uint32_t flags,uint32_t max,const char *label,uint32_t label_len);
+TINYRT_IMPORT(text_read) int32_t text_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(time_local) int32_t time_local(void *dst,uint32_t length);
 TINYRT_IMPORT(time_subscribe) int32_t time_subscribe(uint32_t flags);
 /* Session RAM only. Both lengths zero clear the current app session. */

@@ -61,6 +61,49 @@ static uint8_t sim_https_body[TINYRT_HTTPS_BODY_MAX_BYTES];
 static uint32_t sim_https_size,sim_https_start;
 static bool sim_https_available,sim_https_active,sim_wifi_configured;
 
+static int32_t sim_link_state;
+static uint8_t sim_text[128];
+static uint32_t sim_text_size;
+
+static int32_t sim_link_open(uint32_t flags)
+{
+    if(flags!=1) return -1;
+    if(!sim_link_state) sim_link_state=1;
+    return 0;
+}
+static int32_t sim_link_close(void) { sim_link_state=0; return 0; }
+static int32_t sim_link_status(void) { return sim_link_state; }
+static int32_t sim_text_prompt(uint32_t field,uint32_t flags,uint32_t max,const char *label,uint32_t len)
+{
+    (void)field;(void)flags;(void)max;(void)label;(void)len;
+    return 0;
+}
+static int32_t sim_text_read(void *dst,uint32_t capacity)
+{
+    if(capacity<sim_text_size) return -1;
+    if(sim_text_size) memcpy(dst,sim_text,sim_text_size);
+    return (int32_t)sim_text_size;
+}
+static int hex_digit(char c)
+{
+    if(c>='0' && c<='9') return c-'0';
+    if(c>='a' && c<='f') return c-'a'+10;
+    if(c>='A' && c<='F') return c-'A'+10;
+    return -1;
+}
+static bool decode_sim_text(const char *hex)
+{
+    size_t length=hex ? strlen(hex) : 0;
+    if(length>sizeof(sim_text)*2 || length%2) return false;
+    sim_text_size=(uint32_t)(length/2);
+    for(uint32_t i=0;i<sim_text_size;i++) {
+        int hi=hex_digit(hex[2*i]),lo=hex_digit(hex[2*i+1]);
+        if(hi<0 || lo<0) return false;
+        sim_text[i]=(uint8_t)((hi<<4)|lo);
+    }
+    return true;
+}
+
 static int32_t sim_wifi_configure(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len)
 {
     (void)ssid;(void)password;(void)password_len;
@@ -143,6 +186,8 @@ static const tinyrt_device_api_t sim_device={
     .display_brightness=sim_set_brightness,.screen_keep_on=sim_set_keep_on,.audio_write=sim_write_audio,
     .audio_queue_free=sim_queue_free,.audio_tone=sim_tone,.haptic_pattern=sim_pattern,
     .acc_send=sim_acc_send,.acc_read=sim_acc_read,
+    .link_open=sim_link_open,.link_close=sim_link_close,.link_status=sim_link_status,
+    .text_prompt=sim_text_prompt,.text_read=sim_text_read,
     .wifi_configure=sim_wifi_configure,.wifi_status=sim_wifi_status,.wifi_reset=sim_wifi_reset,
     .https_get=sim_https_get,.https_read=sim_https_read,.https_cancel=sim_https_cancel,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
@@ -312,7 +357,7 @@ static tinyrt_status_t stop_instance(tinyrt_runtime_t **rt, const char *phase) {
 static int usage(void) {
     fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav] [--https-response body.bin] [--locale en|zh|ja|ko]\n"
         "stdin: advance <0..60000_ms> | capture | pointer <kind> <x> <y> | key 1 <0|1> | motion <ax_mg> <ay_mg> <az_mg>\n"
-        "       mic_level <peak> <rms> <flags>\n"
+        "       mic_level <peak> <rms> <flags> | link <0..3> | text <source> <field> [UTF-8 hex]\n"
         "       gamepad <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <connected 0|1>\n"
         "       time <uint32_ms> | tick <uint32_ms> | touch <x> <y> | stop | restart | reboot\n"
         "advance uses the guest clock interval and monotonic virtual time; capture does not run callbacks.\n"
@@ -384,14 +429,28 @@ int main(int argc, char **argv) {
     tinyrt_status_t result=tinyrt_runtime_create(bytes,(uint32_t)length,&policy,&host,&rt);
     if (result!=TINYRT_OK) { emit("create",result,"Wasm load rejected",0); exit_code=1; goto done; }
     if (cycle(rt,"init",1,0,466,466,0)!=TINYRT_OK) { exit_code=1; goto done; }
-    char line[256];
+    char line[320];
     while (fgets(line,sizeof(line),stdin)) {
         if (!strchr(line,'\n') && !feof(stdin)) { exit_code=usage(); break; }
         char *op=strtok(line," \t\r\n");
         if (!op) continue;
         char *a=strtok(NULL," \t\r\n"), *b=strtok(NULL," \t\r\n"), *extra=strtok(NULL," \t\r\n");
         uint32_t x=0,y=0;
-        if (!strcmp(op,"battery")) {
+        if(!strcmp(op,"link")) {
+            int32_t state;
+            if(!parse_range(a,0,3,&state) || b) {exit_code=usage();break;}
+            if(!rt || !sim_link_state || state==sim_link_state) continue;
+            sim_link_state=state;
+            result=cycle(rt,op,0,15,state,0,0);
+        } else if(!strcmp(op,"text")) {
+            int32_t source,field;
+            if(!parse_range(a,0,1,&source) || !parse_range(b,0,3,&field) ||
+               strtok(NULL," \t\r\n") || !decode_sim_text(extra)) {exit_code=usage();break;}
+            if(rt && (policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT) && (!source || sim_link_state==3))
+                result=cycle(rt,op,0,14,field,(int32_t)sim_text_size,source);
+            memset(sim_text,0,sizeof(sim_text));
+            sim_text_size=0;
+        } else if (!strcmp(op,"battery")) {
             char *volts=strtok(NULL," \t\r\n");
             if(!parse_range(a,0,100,&sim_battery[0]) || !parse_range(b,0,1,&sim_battery[1]) ||
                !parse_range(extra,0,1,&sim_battery[2]) || !parse_range(volts,0,6000,&sim_battery[3]) ||

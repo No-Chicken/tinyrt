@@ -78,6 +78,11 @@ def fixtures():
     acquire = code([len(url), 3, 0, 0], 0) + code([0, len(url)], 1)
     result["wifi_lifetime"] = guest(wifi_imports, b"\x00", init=acquire+c(0), payload=url+b"STA")
     result["wifi_init_trap"] = guest(wifi_imports, c(0), init=acquire+b"\x00", payload=url+b"STA")
+    # Store the open result so the C host can observe a denied probe without a trap.
+    link_imports = [("link_open", 1), ("kv_set", 2)]
+    open_link = c(0) + c(1) + call(0) + call(1) + b"\x1a"
+    result["link_open"] = guest(link_imports, b"\x00", init=open_link+c(0), event=c(0))
+    result["link_init_trap"] = guest(link_imports, c(0), init=open_link+b"\x00")
     stop_imports = [("draw_clear", 1), ("kv_set", 2)]
     write = c(0) + c(77) + call(1) + b"\x1a"
     failed_write = c(0) + c(999) + call(1) + b"\x1a"

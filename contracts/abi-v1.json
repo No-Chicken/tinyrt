@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 7,
+  "api_level": 8,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -382,6 +382,43 @@
       "since_level": 1
     },
     {
+      "name": "link_close",
+      "signature": "()i",
+      "permission": 4096,
+      "since_level": 8,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "关闭本应用的 BLE 输入窗口 / close the guest BLE input window",
+      "errors": "0 已关闭，可重复调用 / closed, idempotent"
+    },
+    {
+      "name": "link_open",
+      "signature": "(i)i",
+      "permission": 4096,
+      "since_level": 8,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "flags=1 (BLE)，前台、已绑定 / foreground, bonded",
+      "errors": "0 已打开，−1 权限或参数错误，−2 忙或未绑定 / open, denied or invalid, busy or unbound",
+      "permission_probe": true
+    },
+    {
+      "name": "link_status",
+      "signature": "()i",
+      "permission": 4096,
+      "since_level": 8,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "本应用的 BLE 输入窗口 / guest BLE input window",
+      "errors": "0 关闭、1 广播、2 已认证、3 会话活动 / closed, advertising, authenticated, active"
+    },
+    {
       "name": "mic_close",
       "signature": "()i",
       "permission": 64,
@@ -501,6 +538,29 @@
       "stages": ["init", "event", "render"],
       "limits": "可显示 UTF-8，允许 LF。字号为 18/24/36/48，max_w=0 不按宽度换行，结果为 3 x i32 / displayable UTF-8 with LF, width/height/lines",
       "errors": "0 成功 / success；−2 暂时不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+    },
+    {
+      "name": "text_prompt",
+      "signature": "(iiiii)i",
+      "permission": 4096,
+      "since_level": 8,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "field 0..3, flags 0 or SECRET=1, max 0..128 (0 withdraws), label ≤32 bytes displayable UTF-8",
+      "errors": "0 成功，−1 参数错误 / success, invalid arguments"
+    },
+    {
+      "name": "text_read",
+      "signature": "(ii)i",
+      "permission": 4096,
+      "since_level": 8,
+      "stages": [
+        "event"
+      ],
+      "limits": "仅 TEXT (kind 14) 回调，一次成功读取 / one read per TEXT event",
+      "errors": "0..128 字节，−1 空间不足，可重试，−2 没有数据 / bytes, short buffer, no pending text"
     },
     {
       "name": "time_local",
@@ -623,6 +683,16 @@
     "TINYRT_EV_ACC_DATA": {
       "value": 13,
       "since_level": 4
+    },
+    "TINYRT_EV_TEXT": {
+      "value": 14,
+      "since_level": 8,
+      "payload": "x=field (0..3), y=UTF-8 bytes (0..128), arg=source (0 pogo, 1 BLE)"
+    },
+    "TINYRT_EV_LINK": {
+      "value": 15,
+      "since_level": 8,
+      "payload": "x=link_status (0..3), y=0, arg=0"
     }
   },
   "storage": {
@@ -836,6 +906,10 @@
     "WIFI_CONFIG": {
       "value": 2048,
       "since_level": 7
+    },
+    "REMOTE_INPUT": {
+      "value": 4096,
+      "since_level": 8
     }
   }
 }

@@ -87,6 +87,12 @@ typedef struct {
     int32_t (*wifi_configure)(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
     int32_t (*wifi_status)(void);
     void (*wifi_reset)(void);
+    int32_t (*link_open)(uint32_t flags);
+    int32_t (*link_close)(void);
+    int32_t (*link_status)(void);
+    /* Borrowed label span; copy synchronously. text_read consumes one TEXT event. */
+    int32_t (*text_prompt)(uint32_t field,uint32_t flags,uint32_t max,const char *label,uint32_t label_len);
+    int32_t (*text_read)(void *dst,uint32_t capacity);
 } tinyrt_device_api_t;
 
 typedef struct {

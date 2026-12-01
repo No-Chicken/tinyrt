@@ -141,7 +141,8 @@ class Runner(unittest.TestCase):
             p,rows=run(init)
             self.assertNotEqual(p.returncode,0)
             self.assertIn('guest buffer outside linear memory',rows[0]['error'])
-        for render in [call(2),forget]:
+        # Level 9 lets wifi_status run in any phase; configuration still traps in render.
+        for render in [forget]:
             p,rows=run(c(0),render=render)
             self.assertNotEqual(p.returncode,0)
             self.assertIn('phase',rows[0]['error'])
@@ -180,15 +181,15 @@ class Runner(unittest.TestCase):
         self.assertEqual((rows[3]['kv'][2], rows[3]['kv'][5]), (0, 0))
         p, rows = self.run_guest(path, '', *options[:4])
         self.assertEqual(rows[0]['kv'][0], -2)
-        # Network guests may retain feature/level access while raw PCM is unavailable.
+        # Level 9 removed the network exclusion: network guests may open raw PCM.
         init = save(0, opened) + save(1, invoke(1, 16000, 4)) + c(0)
         event = save(2, invoke(2, 0, 64)) + save(3, invoke(3, 128, 2)) + c(0)
         path.write_bytes(guest(imports, render, init=init, event=event))
         p, rows = self.run_guest(path, 'tick 20\n', '--min-api-level', '6',
                                  '--permissions', '1101', '--mic', str(wav))
         self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
-        self.assertEqual(rows[0]['kv'][:2], [-2, 0])
-        self.assertEqual(rows[1]['kv'][2:4], [64, -2])
+        self.assertEqual(rows[0]['kv'][:2], [0, 1])
+        self.assertEqual(rows[1]['kv'][2:4], [64, 2])
         for flags, phase, read in [(0, 'event', invoke(3, 0, 2)),
                                    (1, 'init', invoke(3, 0, 2)),
                                    (1, 'event', invoke(3, 0, 3)),

@@ -31,7 +31,9 @@ typedef struct {
 #define TINYRT_API_LEVEL_NETWORK 6
 #define TINYRT_API_LEVEL_WIFI_CONFIG 7
 #define TINYRT_API_LEVEL_REMOTE_INPUT 8
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_REMOTE_INPUT
+#define TINYRT_API_LEVEL_NETWORK_IO 9
+#define TINYRT_API_LEVEL_TEXT_FOCUS 9
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_NETWORK_IO
 /* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo or 1 BLE. LINK: x=link_status. */
 #define TINYRT_EV_TEXT 14
 #define TINYRT_EV_LINK 15
@@ -105,6 +107,36 @@ TINYRT_IMPORT(haptic_pattern) int32_t haptic_pattern(const uint16_t *steps,uint3
  * Host stops active output when the application ends. */
 TINYRT_IMPORT(haptic_pulse) int32_t haptic_pulse(uint32_t strength,uint32_t duration_ms);
 TINYRT_IMPORT(haptic_stop) int32_t haptic_stop(void);
+/* Level 9, NETWORK. Network handles are 1..N per app run and close on teardown.
+ * Open calls return a handle, 0 when all are busy, -1 invalid, -2 no credentials or
+ * unavailable. Reads never block: poll them from events (e.g. a 20 ms clock).
+ * headers: zero or more "Name: value\r\n" lines, <=2048 bytes. */
+#define TINYRT_NET_PENDING (-3)
+#define TINYRT_NET_SHORT_BUFFER (-4)
+#define TINYRT_NET_IDLE 0
+#define TINYRT_NET_CONNECTING 1
+#define TINYRT_NET_OPEN 2
+#define TINYRT_NET_CLOSED 3
+#define TINYRT_HTTP_GET 0u
+#define TINYRT_HTTP_POST 1u
+#define TINYRT_HTTP_PUT 2u
+#define TINYRT_HTTP_DELETE 3u
+#define TINYRT_HTTP_PATCH 4u
+#define TINYRT_HTTP_HEAD 5u
+/* OR into method: send the body later with http_write; body_len is the total
+ * length, or 0 for chunked transfer. */
+#define TINYRT_HTTP_STREAM_BODY 0x100u
+TINYRT_IMPORT(http_close) int32_t http_close(int32_t handle);
+/* Final response header value (case-insensitive name), -3 before headers, -2 absent. */
+TINYRT_IMPORT(http_header) int32_t http_header(int32_t handle,const char *name,uint32_t name_len,char *dst,uint32_t capacity);
+/* Streams the body: bytes, 0 at end, -3 nothing yet, -1 failed. No total size limit. */
+TINYRT_IMPORT(http_read) int32_t http_read(int32_t handle,void *dst,uint32_t capacity);
+/* http:// or https:// URL <=2048 bytes, body <=65536 bytes, follows redirects; 2 handles. */
+TINYRT_IMPORT(http_request) int32_t http_request(uint32_t method,const char *url,uint32_t url_len,const char *headers,uint32_t headers_len,const void *body,uint32_t body_len);
+/* HTTP status, -3 before headers, -1 failed. */
+TINYRT_IMPORT(http_status) int32_t http_status(int32_t handle);
+/* STREAM_BODY upload: accepted bytes (0 = full, retry); length 0 ends the body. */
+TINYRT_IMPORT(http_write) int32_t http_write(int32_t handle,const void *data,uint32_t length);
 #define TINYRT_HTTPS_URL_MAX_BYTES 512u
 #define TINYRT_HTTPS_BODY_MAX_BYTES 8192u
 #define TINYRT_HTTPS_PENDING (-3)
@@ -122,7 +154,7 @@ TINYRT_IMPORT(link_close) int32_t link_close(void);
 TINYRT_IMPORT(link_open) int32_t link_open(uint32_t flags);
 TINYRT_IMPORT(link_status) int32_t link_status(void);
 /* Level 3, MIC=64. Recording is visible to the user and ends on app teardown.
- * With NETWORK, opening any PCM mode or reading raw PCM returns -2; LEVEL and FEATURES remain available.
+ * NETWORK no longer restricts PCM (firmware 0.4.18 and later).
  * Open in init/event: 16000 Hz, nonempty PCM|LEVEL|FEATURES flags, default gain 24 dB.
  * 0 opened, 1 busy, -2 unavailable. Close in init/event; already closed returns 0.
  * Event-only reads return bytes from a one-second FIFO, oldest items drop on overrun.
@@ -134,6 +166,9 @@ TINYRT_IMPORT(mic_features) int32_t mic_features(void *dst,uint32_t length);
 TINYRT_IMPORT(mic_gain) int32_t mic_gain(int32_t db);
 TINYRT_IMPORT(mic_open) int32_t mic_open(uint32_t sample_rate,uint32_t flags);
 TINYRT_IMPORT(mic_read) int32_t mic_read(void *dst,uint32_t length);
+/* Level 9: timeouts for connections opened afterwards. total_ms 0 = unlimited or
+ * 1000..3600000, idle_ms 1000..300000. Defaults 120000 and 30000. */
+TINYRT_IMPORT(net_timeout) int32_t net_timeout(uint32_t total_ms,uint32_t idle_ms);
 TINYRT_IMPORT(now_ms) uint32_t now_ms(void);
 TINYRT_IMPORT(random_u32) uint32_t random_u32(void);
 /* 0 instruction-metered interpreter,1 deadline-guarded AOT. */
@@ -147,6 +182,17 @@ typedef struct {
     uint32_t text_bytes_max,image_count_max,commands_max,kv_keys_max;
 } tinyrt_sys_info_v4_t;
 TINYRT_IMPORT(screen_keep_on) int32_t screen_keep_on(int32_t on);
+/* Level 9, NETWORK: raw sockets, 2 handles. Host name or IP literal <=253 bytes. */
+#define TINYRT_SOCK_TCP 1u
+#define TINYRT_SOCK_TLS 2u
+#define TINYRT_SOCK_UDP 3u
+TINYRT_IMPORT(sock_close) int32_t sock_close(int32_t handle);
+TINYRT_IMPORT(sock_open) int32_t sock_open(uint32_t type,const char *host,uint32_t host_len,uint32_t port);
+/* TCP/TLS stream bytes; UDP one datagram (-4 keeps a larger one). -3 nothing yet, -1 closed. */
+TINYRT_IMPORT(sock_recv) int32_t sock_recv(int32_t handle,void *dst,uint32_t capacity);
+/* Accepted bytes, 0 when full. UDP datagrams <=1472 bytes are all-or-nothing. */
+TINYRT_IMPORT(sock_send) int32_t sock_send(int32_t handle,const void *data,uint32_t length);
+TINYRT_IMPORT(sock_state) int32_t sock_state(int32_t handle);
 typedef struct {
     tinyrt_sys_info_v4_t quotas;
     uint32_t log_dropped;
@@ -155,22 +201,61 @@ typedef struct {
     tinyrt_sys_info_diagnostics_t diagnostics;
     uint32_t locale,volume,flags;
 } tinyrt_sys_info_v5_t;
+/* Level 9: 76-byte record, Wi-Fi station MAC then two zero bytes. */
+typedef struct {
+    tinyrt_sys_info_v5_t v5;
+    uint8_t wifi_mac[6],reserved[2];
+} tinyrt_sys_info_v9_t;
 #define TINYRT_LOCALE_EN 0u
 #define TINYRT_LOCALE_ZH 1u
 #define TINYRT_LOCALE_JA 2u
 #define TINYRT_LOCALE_KO 3u
 #define TINYRT_SYS_FLAG_CHARGING 1u
-/* 完整记录长度为 36、52 或 56 字节，Level 5 应用另可读取 68 字节记录。 */
+/* 完整记录长度为 36、52 或 56 字节，Level 5 应用另可读取 68 字节记录，Level 9 应用另可读取 76 字节记录。 */
 TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 /* DRAW，init/event/render。max_w=0 时不按宽度换行，out 依次为宽、高、行数。 */
+/* Level 9, REMOTE_INPUT: one focused text box per app run, mirrored live to the
+ * bonded phone or pogo keyboard. The host opens and closes the BLE input window.
+ * EV_EDIT (16): x caret byte (-1 unknown), y value bytes, arg source(0 pogo,1 BLE)
+ * | COMMIT 0x100 | CANCEL 0x200 | FOCUS_LOST 0x400. Edits coalesce to <=20/s; the
+ * last value and COMMIT always arrive. Read the value with text_value. */
+#define TINYRT_EV_EDIT 16
+#define TINYRT_TEXT_SECRET 0x01u
+#define TINYRT_TEXT_MULTILINE 0x02u
+#define TINYRT_TEXT_KIND_TEXT 0x00u
+#define TINYRT_TEXT_KIND_NUMBER 0x10u
+#define TINYRT_TEXT_KIND_URL 0x20u
+#define TINYRT_TEXT_KIND_ASCII 0x30u
+#define TINYRT_EDIT_COMMIT 0x100u
+#define TINYRT_EDIT_CANCEL 0x200u
+#define TINYRT_EDIT_FOCUS_LOST 0x400u
+/* Leave edit mode; repeated calls are harmless. */
+TINYRT_IMPORT(text_blur) int32_t text_blur(void);
+/* Declare or switch focus. max 1..256, hint <=32 bytes, caret -1 = end.
+ * 0 ok, -1 invalid, -2 no bonded editor (local focus still works). */
+TINYRT_IMPORT(text_focus) int32_t text_focus(uint32_t flags,uint32_t max,const char *hint,uint32_t hint_len,const char *text,uint32_t text_len,int32_t caret);
 TINYRT_IMPORT(text_measure) int32_t text_measure(const char *text,uint32_t length,uint32_t font_px,uint32_t max_w,int32_t out[3]);
 TINYRT_IMPORT(text_prompt) int32_t text_prompt(uint32_t field,uint32_t flags,uint32_t max,const char *label,uint32_t label_len);
 TINYRT_IMPORT(text_read) int32_t text_read(void *dst,uint32_t capacity);
+/* Push a local edit (on-screen keyboard, clear) to the editor; SECRET sends length only. */
+TINYRT_IMPORT(text_set) int32_t text_set(const char *text,uint32_t length,int32_t caret);
+/* Whole current value: bytes, -4 short buffer, -2 no focus. */
+TINYRT_IMPORT(text_value) int32_t text_value(char *dst,uint32_t capacity);
 TINYRT_IMPORT(time_local) int32_t time_local(void *dst,uint32_t length);
 TINYRT_IMPORT(time_subscribe) int32_t time_subscribe(uint32_t flags);
 /* Session RAM only. Both lengths zero clear the current app session. */
 TINYRT_IMPORT(wifi_configure) int32_t wifi_configure(const char *ssid,uint32_t ssid_len,const char *password,uint32_t password_len);
 TINYRT_IMPORT(wifi_status) int32_t wifi_status(void);
+/* Level 9, NETWORK: ws:// or wss://, 2 connections, whole messages <=65536 bytes. */
+#define TINYRT_WS_TEXT 1u
+#define TINYRT_WS_BINARY 2u
+TINYRT_IMPORT(ws_close) int32_t ws_close(int32_t handle);
+TINYRT_IMPORT(ws_open) int32_t ws_open(const char *url,uint32_t url_len,const char *headers,uint32_t headers_len);
+/* Whole message and *type; -3 none yet, -4 short buffer (kept), -1 closed and drained. */
+TINYRT_IMPORT(ws_recv) int32_t ws_recv(int32_t handle,void *dst,uint32_t capacity,uint32_t *type);
+/* 0 queued, 1 not open or queue full. */
+TINYRT_IMPORT(ws_send) int32_t ws_send(int32_t handle,uint32_t type,const void *data,uint32_t length);
+TINYRT_IMPORT(ws_state) int32_t ws_state(int32_t handle);
 #define TINYRT_TOUCH_RELEASE 1
 #define TINYRT_CLOCK_EVENT 2
 #define TINYRT_TOUCH_PRESS 3

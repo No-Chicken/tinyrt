@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 8,
+  "api_level": 9,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -304,6 +304,86 @@
       "since_level": 1
     },
     {
+      "name": "http_close",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "释放请求、未读正文和上传缓冲 / release request",
+      "errors": "0；−1 句柄无效 / invalid handle"
+    },
+    {
+      "name": "http_header",
+      "signature": "(iiiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "最终响应头，名称 1..128 字节不区分大小写，缓冲区 1..2048 bytes / final response header",
+      "errors": "值的字节数；−3 尚未收到响应头；−2 没有此头；−4 缓冲区小；−1 无效 / length, pending, absent, short buffer, invalid"
+    },
+    {
+      "name": "http_read",
+      "signature": "(iii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "流式读取正文，缓冲区 1..65536 bytes，总量不限 / streaming body",
+      "errors": ">0 字节数；0 正文结束；−3 暂无数据；−1 请求失败（已缓冲数据先读完） / bytes, end, pending, failed"
+    },
+    {
+      "name": "http_request",
+      "signature": "(iiiiiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "method GET=0 POST=1 PUT=2 DELETE=3 PATCH=4 HEAD=5，可或 STREAM_BODY=0x100；http:// 或 https:// URL ≤ 2048 bytes；headers 为 \"Name: value\\r\\n\" 行 ≤ 2048 bytes；body ≤ 65536 bytes，STREAM_BODY 时 body_len 为总长度（0 表示分块上传）并用 http_write 发送；跟随 ≤ 5 次跳转；每个会话 2 个句柄 / up to 2 concurrent requests",
+      "errors": "句柄 1..N；0 句柄已用完；−1 参数无效；−2 本会话无凭据或不可用 / handle, all busy, invalid, unavailable"
+    },
+    {
+      "name": "http_status",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "最终响应状态 / final status",
+      "errors": "100..599；−3 等待；−1 失败或句柄无效 / status, pending, failed"
+    },
+    {
+      "name": "http_write",
+      "signature": "(iii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "仅 STREAM_BODY：上传数据 0..65536 bytes，length 0 结束正文 / streamed request body",
+      "errors": "接受的字节数，0 表示缓冲已满稍后重试；−1 不是流式上传、已结束或失败 / accepted bytes, full, invalid"
+    },
+    {
       "name": "https_cancel",
       "signature": "()i",
       "permission": 1024,
@@ -333,7 +413,9 @@
       "permission": 1024,
       "since_level": 6,
       "stages": [
-        "event"
+        "init",
+        "event",
+        "render"
       ],
       "limits": "一次复制完整响应，缓冲区 1..8192 bytes / whole response",
       "errors": "≥0 响应字节数含空响应，−3 等待，−4 缓冲区小可重试，−1 请求失败或不存在 / bytes, pending, short buffer, failed or absent"
@@ -462,7 +544,7 @@
         "init",
         "event"
       ],
-      "limits": "16000 Hz mono, flags PCM=1, LEVEL=2, FEATURES=4; at least one. With NETWORK, PCM returns -2.",
+      "limits": "16000 Hz mono, flags PCM=1, LEVEL=2, FEATURES=4; at least one. NETWORK no longer restricts PCM.",
       "errors": "0 opened, 1 busy, -2 unavailable; invalid use traps."
     },
     {
@@ -473,8 +555,21 @@
       "stages": [
         "event"
       ],
-      "limits": "PCM flag required; PCM16 LE, 0..4096 even bytes. With NETWORK, returns -2.",
+      "limits": "PCM flag required; PCM16 LE, 0..4096 even bytes.",
       "errors": "Bytes read, 0 if empty; -2 unavailable; invalid use traps."
+    },
+    {
+      "name": "net_timeout",
+      "signature": "(ii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "之后打开的连接使用：total 0（不限）或 1000..3600000 ms，idle 1000..300000 ms；默认 120000 / 30000 / timeouts for later opens",
+      "errors": "0；−1 参数无效 / invalid"
     },
     {
       "name": "now_ms",
@@ -517,6 +612,73 @@
       "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
     },
     {
+      "name": "sock_close",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "关闭套接字 / close",
+      "errors": "0；−1 句柄无效 / invalid handle"
+    },
+    {
+      "name": "sock_open",
+      "signature": "(iiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "type TCP=1 TLS=2 UDP=3；主机名或 IP ≤ 253 bytes；port 1..65535；每个会话 2 个句柄 / up to 2 sockets",
+      "errors": "句柄 1..N；0 句柄已用完；−1 参数无效；−2 本会话无凭据或不可用 / handle, all busy, invalid, unavailable"
+    },
+    {
+      "name": "sock_recv",
+      "signature": "(iii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "TCP/TLS 读取字节流；UDP 读取一个数据报；缓冲区 1..65536 bytes / stream bytes or one datagram",
+      "errors": ">0 字节数；−3 暂无数据；−4 数据报大于缓冲区（保留）；−1 已关闭且读完 / bytes, pending, short buffer, closed"
+    },
+    {
+      "name": "sock_send",
+      "signature": "(iii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "TCP/TLS 1..65536 bytes 可部分接受；UDP 整个数据报 ≤ 1472 bytes / stream or datagram",
+      "errors": "接受的字节数，0 表示缓冲已满；−1 已关闭或参数无效 / accepted bytes, full, closed"
+    },
+    {
+      "name": "sock_state",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "连接状态 / state",
+      "errors": "0 空闲，1 连接中，2 已连接，3 已关闭 / idle, connecting, open, closed"
+    },
+    {
       "name": "sys_info",
       "signature": "(ii)i",
       "permission": 0,
@@ -527,8 +689,34 @@
         "render",
         "stop"
       ],
-      "limits": "36 bytes (baseline); 52 bytes also reports text_bytes_max, image_count_max, commands_max, kv_keys_max available to this package; 56 bytes adds the session log_dropped count; Level 5 with a 68-byte buffer appends locale, volume and flags",
+      "limits": "36 bytes (baseline); 52 bytes also reports text_bytes_max, image_count_max, commands_max, kv_keys_max available to this package; 56 bytes adds the session log_dropped count; Level 5 with a 68-byte buffer appends locale, volume and flags; Level 9 with a 76-byte buffer appends the 6-byte Wi-Fi station MAC and 2 zero bytes",
       "errors": "0 成功 / success；−1 缓冲区过小 / short buffer；越界触发 trap / invalid address traps"
+    },
+    {
+      "name": "text_blur",
+      "signature": "()i",
+      "permission": 4096,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "退出输入态；宿主收回焦点并在发出最后的确认后自行关闭 BLE 输入窗口 / leave edit mode",
+      "errors": "0，重复调用有效 / idempotent"
+    },
+    {
+      "name": "text_focus",
+      "signature": "(iiiiiii)i",
+      "permission": 4096,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "flags SECRET=1 MULTILINE=2 KIND(0xF0: TEXT 0x00 NUMBER 0x10 URL 0x20 ASCII 0x30)；max 1..256；hint ≤ 32 bytes；text ≤ max 字节 UTF-8；caret −1（末尾）..text_len；再次调用即切换焦点 / declare or switch the single focus",
+      "errors": "0 成功；−1 参数无效；−2 没有已绑定的编辑设备（本地焦点照常有效） / ok, invalid, no bonded editor"
     },
     {
       "name": "text_measure",
@@ -561,6 +749,32 @@
       ],
       "limits": "仅 TEXT (kind 14) 回调，一次成功读取 / one read per TEXT event",
       "errors": "0..128 字节，−1 空间不足，可重试，−2 没有数据 / bytes, short buffer, no pending text"
+    },
+    {
+      "name": "text_set",
+      "signature": "(iii)i",
+      "permission": 4096,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "徽章端改动推送给编辑设备，≤ 256 bytes；SECRET 焦点只同步长度 / push local edits",
+      "errors": "0；−1 参数无效；−2 没有焦点 / ok, invalid, no focus"
+    },
+    {
+      "name": "text_value",
+      "signature": "(ii)i",
+      "permission": 4096,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "当前焦点的完整值，可多次读取，缓冲区 0..256 bytes / current whole value",
+      "errors": "字节数；−4 缓冲区小；−2 没有焦点；−1 无效 / bytes, short buffer, no focus, invalid"
     },
     {
       "name": "time_local",
@@ -606,10 +820,79 @@
       "since_level": 7,
       "stages": [
         "init",
-        "event"
+        "event",
+        "render",
+        "stop"
       ],
       "limits": "读取当前应用会话的连接状态 / current session only",
-      "errors": "0 未配置 / unconfigured；1 已配置但未连接 / configured, offline；2 已连接 / online；−2 服务不可用 / unavailable；调用阶段错误触发 trap / wrong stage traps"
+      "errors": "0 未配置 / unconfigured；1 已配置但未连接 / configured, offline；2 已连接 / online；−2 服务不可用 / unavailable"
+    },
+    {
+      "name": "ws_close",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "关闭连接 / close",
+      "errors": "0；−1 句柄无效 / invalid handle"
+    },
+    {
+      "name": "ws_open",
+      "signature": "(iiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "ws:// 或 wss:// URL ≤ 2048 bytes，headers 同 http_request；每个会话 2 条连接 / up to 2 connections",
+      "errors": "句柄 1..N；0 句柄已用完；−1 参数无效；−2 本会话无凭据或不可用 / handle, all busy, invalid, unavailable"
+    },
+    {
+      "name": "ws_recv",
+      "signature": "(iiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "整条消息，缓冲区 1..65536 bytes，type 写入 TEXT=1 或 BINARY=2 / one whole message",
+      "errors": "≥0 字节数；−3 暂无消息；−4 缓冲区小（消息保留）；−1 已关闭且读完 / bytes, pending, short buffer, closed"
+    },
+    {
+      "name": "ws_send",
+      "signature": "(iiii)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "type TEXT=1 或 BINARY=2，整条消息 0..65536 bytes / one whole message",
+      "errors": "0 已入队；1 未连接或队列满；−1 参数无效 / queued, busy, invalid"
+    },
+    {
+      "name": "ws_state",
+      "signature": "(i)i",
+      "permission": 1024,
+      "since_level": 9,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "连接状态 / state",
+      "errors": "0 空闲，1 连接中，2 已连接，3 已关闭 / idle, connecting, open, closed"
     }
   ],
   "exports": [
@@ -693,7 +976,8 @@
       "value": 15,
       "since_level": 8,
       "payload": "x=link_status (0..3), y=0, arg=0"
-    }
+    },
+    "TINYRT_EV_EDIT": {"value": 16, "since_level": 9}
   },
   "storage": {
     "keys": 16,

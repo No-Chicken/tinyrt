@@ -1,5 +1,16 @@
 # TinyRT core 更新记录
 
+## 0.4.5 — 2026-12-01
+
+- API Level 9 网络（均使用 NETWORK 权限，不新增权限位）。
+  - HTTP(S)：`http_request` 返回句柄，每次运行最多 2 个请求同时进行。支持 GET/POST/PUT/DELETE/PATCH/HEAD、自定义请求头、跟随跳转、http:// 与 https://。请求体 ≤ 64 KiB，或用 `TINYRT_HTTP_STREAM_BODY` 配合 `http_write` 流式上传（定长或分块）。`http_read` 流式读取正文，总量不限，适用于 SSE 和大文件。另有 `http_status`、`http_header`、`http_close`。
+  - WebSocket：`ws_open`/`ws_state`/`ws_send`/`ws_recv`/`ws_close`，支持 ws:// 与 wss://，最多 2 条连接，整条消息 ≤ 64 KiB。
+  - 套接字：`sock_open`（TCP、TLS、UDP）/`sock_state`/`sock_send`/`sock_recv`/`sock_close`，最多 2 个。
+  - `net_timeout` 设置之后打开的连接的总时限（0 表示不限）和空闲时限，默认分别为 120 s 和 30 s。
+- Level 9 焦点式文本输入（REMOTE_INPUT）：`text_focus`/`text_blur`/`text_set`/`text_value` 与事件 `TINYRT_EV_EDIT`（16）。每个应用只有一个焦点，内容 ≤ 256 字节，宿主保留最新完整值，并与已绑定的手机或 pogo 键盘实时双向同步。Level 8 表单接口不变。
+- Level 9 应用可用 76 字节 `sys_info` 记录读取 Wi-Fi STA MAC。
+- 取消 NETWORK 与麦克风原始 PCM 的互斥，所有 Level 生效。`wifi_status` 可在任意阶段调用，`https_read` 可在 init/event/render 调用。Level 9 网络接口参数错误时返回 −1，不再结束应用。
+
 ## 0.4.4 — 2026-11-30
 
 - API Level 8 增加 REMOTE_INPUT 权限与前台 BLE 输入窗口。应用可通过 pogo 或已认证的 BLE 会话提示字段并读取文本，窗口在应用结束或故障时关闭。

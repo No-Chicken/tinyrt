@@ -10,6 +10,53 @@ extern "C" {
 #define TINYRT_HTTPS_BODY_MAX_BYTES 8192u
 #define TINYRT_HTTPS_PENDING (-3)
 #define TINYRT_HTTPS_SHORT_BUFFER (-4)
+/* Level 9 网络：句柄式 HTTP(S)、WebSocket 与 TCP/TLS/UDP 套接字。 */
+#define TINYRT_NET_PENDING (-3)
+#define TINYRT_NET_SHORT_BUFFER (-4)
+#define TINYRT_HTTP_URL_MAX_BYTES 2048u
+#define TINYRT_HTTP_HEADERS_MAX_BYTES 2048u
+#define TINYRT_HTTP_BODY_MAX_BYTES 65536u
+#define TINYRT_NET_IO_MAX_BYTES 65536u
+#define TINYRT_HTTP_GET 0u
+#define TINYRT_HTTP_POST 1u
+#define TINYRT_HTTP_PUT 2u
+#define TINYRT_HTTP_DELETE 3u
+#define TINYRT_HTTP_PATCH 4u
+#define TINYRT_HTTP_HEAD 5u
+#define TINYRT_HTTP_METHOD_MASK 0xffu
+#define TINYRT_HTTP_STREAM_BODY 0x100u
+#define TINYRT_HTTP_MAX_HANDLES 2u
+#define TINYRT_WS_MESSAGE_MAX_BYTES 65536u
+#define TINYRT_WS_TEXT 1u
+#define TINYRT_WS_BINARY 2u
+#define TINYRT_WS_MAX_HANDLES 2u
+#define TINYRT_NET_IDLE 0
+#define TINYRT_NET_CONNECTING 1
+#define TINYRT_NET_OPEN 2
+#define TINYRT_NET_CLOSED 3
+#define TINYRT_SOCK_TCP 1u
+#define TINYRT_SOCK_TLS 2u
+#define TINYRT_SOCK_UDP 3u
+#define TINYRT_SOCK_MAX_HANDLES 2u
+#define TINYRT_SOCK_HOST_MAX_BYTES 253u
+#define TINYRT_SOCK_DATAGRAM_MAX_BYTES 1472u
+#define TINYRT_NET_TOTAL_DEFAULT_MS 120000u
+#define TINYRT_NET_IDLE_DEFAULT_MS 30000u
+#define TINYRT_NET_TOTAL_MAX_MS 3600000u
+#define TINYRT_NET_IDLE_MIN_MS 1000u
+#define TINYRT_NET_IDLE_MAX_MS 300000u
+/* Level 9 焦点式文本输入。 */
+#define TINYRT_EV_EDIT 16
+#define TINYRT_FOCUS_TEXT_MAX 256u
+#define TINYRT_FOCUS_HINT_MAX 32u
+#define TINYRT_TEXT_SECRET 0x01u
+#define TINYRT_TEXT_MULTILINE 0x02u
+#define TINYRT_TEXT_KIND_MASK 0xF0u
+#define TINYRT_TEXT_KIND_MAX 0x30u
+#define TINYRT_EDIT_SOURCE_MASK 0x0Fu
+#define TINYRT_EDIT_COMMIT 0x100u
+#define TINYRT_EDIT_CANCEL 0x200u
+#define TINYRT_EDIT_FOCUS_LOST 0x400u
 #define TINYRT_AUDIO_MAX_BYTES 32000u
 #define TINYRT_AUDIO_SAMPLE_RATE 16000u
 #define TINYRT_HAPTIC_MAX_DURATION_MS 2000u
@@ -93,6 +140,46 @@ typedef struct {
     /* Borrowed label span; copy synchronously. text_read consumes one TEXT event. */
     int32_t (*text_prompt)(uint32_t field,uint32_t flags,uint32_t max,const char *label,uint32_t label_len);
     int32_t (*text_read)(void *dst,uint32_t capacity);
+    /* Level 9. Borrowed spans; copy before returning and never wait for network I/O.
+     * Open calls return a handle 1..N, 0 when every slot is busy, -1 invalid, -2
+     * unavailable. headers is zero or more "Name: value\r\n" lines. Timeouts come
+     * from net_timeout: total 0 means unlimited, idle bounds each wait. Reads copy
+     * buffered data and return TINYRT_NET_PENDING when nothing has arrived yet. */
+    int32_t (*http_request)(uint32_t method,const char *url,uint32_t url_len,const char *headers,
+                            uint32_t headers_len,const void *body,uint32_t body_len,uint32_t total_ms,uint32_t idle_ms);
+    /* STREAM_BODY only: bytes accepted, 0 when full; length 0 ends the body. */
+    int32_t (*http_write)(int32_t handle,const void *data,uint32_t length);
+    int32_t (*http_status)(int32_t handle);
+    /* Bytes, 0 at end of body, PENDING, or -1 after a failure once drained. */
+    int32_t (*http_read)(int32_t handle,void *dst,uint32_t capacity);
+    /* Final response header, case-insensitive: length, PENDING, -2 absent, SHORT_BUFFER. */
+    int32_t (*http_header)(int32_t handle,const char *name,uint32_t name_len,void *dst,uint32_t capacity);
+    void (*http_close)(int32_t handle);
+    int32_t (*ws_open)(const char *url,uint32_t url_len,const char *headers,uint32_t headers_len,uint32_t timeout_ms);
+    int32_t (*ws_state)(int32_t handle);
+    /* Whole message: 0 queued, 1 not open or queue full. */
+    int32_t (*ws_send)(int32_t handle,uint32_t type,const void *data,uint32_t length);
+    /* Whole message and type, PENDING, SHORT_BUFFER (kept), or -1 once closed and drained. */
+    int32_t (*ws_recv)(int32_t handle,void *dst,uint32_t capacity,uint32_t *type);
+    void (*ws_close)(int32_t handle);
+    int32_t (*sock_open)(uint32_t type,const char *host,uint32_t host_len,uint32_t port,uint32_t timeout_ms);
+    int32_t (*sock_state)(int32_t handle);
+    /* TCP/TLS: bytes accepted, 0 when full. UDP: whole datagram or 0. -1 closed. */
+    int32_t (*sock_send)(int32_t handle,const void *data,uint32_t length);
+    /* TCP/TLS: stream bytes. UDP: one datagram, SHORT_BUFFER keeps it. */
+    int32_t (*sock_recv)(int32_t handle,void *dst,uint32_t capacity);
+    void (*sock_close)(int32_t handle);
+    /* Level 9 focus text. One focus per session; the host keeps the latest
+     * whole value and mirrors it to linked editors. Borrowed spans: copy before
+     * returning. focus: 0, -1 invalid, -2 no bonded editor (local focus still valid). */
+    int32_t (*text_focus)(uint32_t flags,uint32_t max,const char *hint,uint32_t hint_len,
+                          const char *text,uint32_t text_len,int32_t caret);
+    int32_t (*text_blur)(void);
+    int32_t (*text_set)(const char *text,uint32_t length,int32_t caret);
+    /* Current whole value: bytes, -4 short buffer, -2 no focus. */
+    int32_t (*text_value)(void *dst,uint32_t capacity);
+    /* Station MAC; returns 0 and fills six bytes, or -2. */
+    int32_t (*wifi_mac)(uint8_t mac[6]);
 } tinyrt_device_api_t;
 
 typedef struct {

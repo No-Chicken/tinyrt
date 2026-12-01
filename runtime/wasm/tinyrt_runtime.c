@@ -118,6 +118,7 @@ struct tinyrt_runtime {
     uint32_t hardware_events, mic_flags;
     uint32_t last_accessory_send_ms;
     bool accessory_sent, https_active, wifi_configured, link_opened, text_pending;
+    uint32_t http_handles, ws_handles, sock_handles, net_total_ms, net_idle_ms;
     uint32_t log_since_ms, log_count, log_dropped;
     char error[192];
 };
@@ -416,10 +417,9 @@ static void *guest_span(tinyrt_runtime_t *r,uint32_t ptr,uint32_t size)
     }
     return wasm_runtime_addr_app_to_native(r->instance,ptr);
 }
-static bool valid_https_url(const char *url,uint32_t length)
+static bool valid_url_after(const char *url,uint32_t length,unsigned prefix,bool strict)
 {
-    const unsigned prefix=sizeof("https://")-1;
-    if(length<=prefix || memcmp(url,"https://",prefix)) return false;
+    if(length<=prefix) return false;
     bool authority=true;
     for(unsigned i=prefix;i<length;i++) {
         unsigned char c=(unsigned char)url[i];
@@ -428,9 +428,53 @@ static bool valid_https_url(const char *url,uint32_t length)
             if(i==prefix) return false;
             authority=false;
         }
-        if(authority && (c=='@' || c=='%')) return false;
+        if(authority && (c=='@' || (strict && c=='%'))) return false;
     }
     return true;
+}
+static bool valid_https_url(const char *url,uint32_t length)
+{
+    return length>8 && !memcmp(url,"https://",8) && valid_url_after(url,length,8,true);
+}
+/* Level 9 accepts plain and TLS schemes; userinfo stays rejected. */
+static bool valid_scheme_url(const char *url,uint32_t length,const char *plain,const char *tls)
+{
+    size_t a=strlen(plain),b=strlen(tls);
+    if(length>b && !memcmp(url,tls,b)) return valid_url_after(url,length,(unsigned)b,false);
+    if(length>a && !memcmp(url,plain,a)) return valid_url_after(url,length,(unsigned)a,false);
+    return false;
+}
+/* Zero or more "Name: value\r\n" lines of printable ASCII. */
+static bool valid_headers(const char *h,uint32_t length)
+{
+    uint32_t i=0;
+    while(i<length) {
+        uint32_t start=i;
+        bool colon=false;
+        while(i<length && h[i]!='\r') {
+            unsigned char c=(unsigned char)h[i];
+            if(c<0x20 || c>=0x7f) return false;
+            if(c==':' && i>start) colon=true;
+            if(!colon && (c==' ' || c=='\t')) return false;
+            i++;
+        }
+        if(!colon || i+1>=length || h[i+1]!='\n') return false;
+        i+=2;
+    }
+    return true;
+}
+
+/* Level 9 handles belong to the session that opened them. */
+static void release_net(tinyrt_runtime_t *r)
+{
+    const tinyrt_device_api_t *d=r->host.device;
+    for(int32_t h=1;h<32;h++) {
+        uint32_t bit=1u<<h;
+        if((r->http_handles&bit) && d && d->http_close) d->http_close(h);
+        if((r->ws_handles&bit) && d && d->ws_close) d->ws_close(h);
+        if((r->sock_handles&bit) && d && d->sock_close) d->sock_close(h);
+    }
+    r->http_handles=r->ws_handles=r->sock_handles=0;
 }
 
 static void release_https(tinyrt_runtime_t *r)
@@ -479,7 +523,8 @@ static int32_t wifi_configure(wasm_exec_env_t e,uint32_t ssid_ptr,uint32_t ssid_
     if(!ssid_len) {
         if(!r->wifi_configured) return 0;
         release_https(r);
-    } else if(r->https_active) return -2;
+        release_net(r);
+    } else if(r->https_active || r->http_handles || r->ws_handles || r->sock_handles) return -2;
     int32_t result=d->wifi_configure(ssid,ssid_len,password,password_len);
     if(!result) r->wifi_configured=ssid_len!=0;
     return result;
@@ -489,7 +534,6 @@ static int32_t wifi_status(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_WIFI_CONFIG)) return -1;
-    if(r->callback>1) return fail(r,"invalid Wi-Fi status phase");
     const tinyrt_device_api_t *d=r->host.device;
     if(!d || !d->wifi_status) return -2;
     return r->wifi_configured ? d->wifi_status() : 0;
@@ -514,7 +558,7 @@ static int32_t https_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
-    if(r->callback!=1 || !capacity || capacity>TINYRT_HTTPS_BODY_MAX_BYTES)
+    if(r->callback>2 || !capacity || capacity>TINYRT_HTTPS_BODY_MAX_BYTES)
         return fail(r,"invalid HTTPS read phase or capacity");
     if(!r->https_active) return -1;
     void *dst=guest_span(r,ptr,capacity);
@@ -524,12 +568,274 @@ static int32_t https_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
     return rc;
 }
 
+/* Level 9 network. Invalid use returns -1 instead of trapping; only spans
+ * outside linear memory trap. Handles are 1..N and private to the session. */
+static bool net_ready(tinyrt_runtime_t *r)
+{
+    return permission(r,TINYRT_PERMISSION_NETWORK) && r->callback<=2;
+}
+static uint32_t net_total(const tinyrt_runtime_t *r)
+{
+    return r->net_idle_ms ? r->net_total_ms : TINYRT_NET_TOTAL_DEFAULT_MS;
+}
+static uint32_t net_idle(const tinyrt_runtime_t *r)
+{
+    return r->net_idle_ms ? r->net_idle_ms : TINYRT_NET_IDLE_DEFAULT_MS;
+}
+static bool owned(uint32_t mask,int32_t handle)
+{
+    return handle>0 && handle<32 && (mask&(1u<<handle));
+}
+/* Optional borrowed span; zero length ignores the pointer. */
+static bool span(tinyrt_runtime_t *r,uint32_t ptr,uint32_t length,const void **out)
+{
+    *out=length ? guest_span(r,ptr,length) : NULL;
+    return !length || *out;
+}
+
+static int32_t net_timeout(wasm_exec_env_t e,uint32_t total_ms,uint32_t idle_ms)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || total_ms>TINYRT_NET_TOTAL_MAX_MS || (total_ms && total_ms<TINYRT_NET_IDLE_MIN_MS) ||
+       idle_ms<TINYRT_NET_IDLE_MIN_MS || idle_ms>TINYRT_NET_IDLE_MAX_MS) return -1;
+    r->net_total_ms=total_ms;
+    r->net_idle_ms=idle_ms;
+    return 0;
+}
+
+static int32_t http_request(wasm_exec_env_t e,uint32_t method,uint32_t url_ptr,uint32_t url_len,
+                            uint32_t headers_ptr,uint32_t headers_len,uint32_t body_ptr,uint32_t body_len)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r)) return -1;
+    const bool stream=(method&TINYRT_HTTP_STREAM_BODY)!=0;
+    if((method&~(TINYRT_HTTP_METHOD_MASK|TINYRT_HTTP_STREAM_BODY)) || (method&TINYRT_HTTP_METHOD_MASK)>TINYRT_HTTP_HEAD ||
+       !url_len || url_len>TINYRT_HTTP_URL_MAX_BYTES || headers_len>TINYRT_HTTP_HEADERS_MAX_BYTES ||
+       (!stream && body_len>TINYRT_HTTP_BODY_MAX_BYTES)) return -1;
+    const void *url,*headers,*body=NULL;
+    if(!span(r,url_ptr,url_len,&url) || !valid_scheme_url(url,url_len,"http://","https://")) return -1;
+    if(!span(r,headers_ptr,headers_len,&headers) || (headers_len && !valid_headers(headers,headers_len))) return -1;
+    if(!stream && !span(r,body_ptr,body_len,&body)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!r->wifi_configured || !d || !d->http_request || !d->http_read || !d->http_close) return -2;
+    int32_t h=d->http_request(method,url,url_len,headers,headers_len,body,body_len,net_total(r),net_idle(r));
+    if(h>0 && h<32) r->http_handles|=1u<<h;
+    return h;
+}
+
+static int32_t http_write(wasm_exec_env_t e,int32_t h,uint32_t ptr,uint32_t length)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->http_handles,h) || length>TINYRT_NET_IO_MAX_BYTES) return -1;
+    const void *data;
+    if(!span(r,ptr,length,&data)) return -1;
+    return r->host.device->http_write ? r->host.device->http_write(h,data,length) : -1;
+}
+
+static int32_t http_status(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK) || !owned(r->http_handles,h)) return -1;
+    return r->host.device->http_status ? r->host.device->http_status(h) : -2;
+}
+
+static int32_t http_read(wasm_exec_env_t e,int32_t h,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->http_handles,h) || !capacity || capacity>TINYRT_NET_IO_MAX_BYTES) return -1;
+    void *dst=guest_span(r,ptr,capacity);
+    return dst ? r->host.device->http_read(h,dst,capacity) : -1;
+}
+
+static int32_t http_header(wasm_exec_env_t e,int32_t h,uint32_t name_ptr,uint32_t name_len,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->http_handles,h) || !name_len || name_len>128 ||
+       !capacity || capacity>TINYRT_HTTP_HEADERS_MAX_BYTES) return -1;
+    const char *name=guest_span(r,name_ptr,name_len);
+    void *dst=guest_span(r,ptr,capacity);
+    if(!name || !dst) return -1;
+    for(uint32_t i=0;i<name_len;i++) if(name[i]<=0x20 || name[i]>=0x7f || name[i]==':') return -1;
+    return r->host.device->http_header ? r->host.device->http_header(h,name,name_len,dst,capacity) : -2;
+}
+
+static int32_t http_close(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK) || !owned(r->http_handles,h)) return -1;
+    r->host.device->http_close(h);
+    r->http_handles&=~(1u<<h);
+    return 0;
+}
+
+static int32_t ws_open(wasm_exec_env_t e,uint32_t url_ptr,uint32_t url_len,uint32_t headers_ptr,uint32_t headers_len)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !url_len || url_len>TINYRT_HTTP_URL_MAX_BYTES || headers_len>TINYRT_HTTP_HEADERS_MAX_BYTES) return -1;
+    const void *url,*headers;
+    if(!span(r,url_ptr,url_len,&url) || !valid_scheme_url(url,url_len,"ws://","wss://")) return -1;
+    if(!span(r,headers_ptr,headers_len,&headers) || (headers_len && !valid_headers(headers,headers_len))) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!r->wifi_configured || !d || !d->ws_open || !d->ws_state || !d->ws_send || !d->ws_recv || !d->ws_close) return -2;
+    int32_t h=d->ws_open(url,url_len,headers,headers_len,net_idle(r));
+    if(h>0 && h<32) r->ws_handles|=1u<<h;
+    return h;
+}
+
+static int32_t ws_state(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
+    return owned(r->ws_handles,h) ? r->host.device->ws_state(h) : TINYRT_NET_IDLE;
+}
+
+static int32_t ws_send(wasm_exec_env_t e,int32_t h,uint32_t type,uint32_t ptr,uint32_t length)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->ws_handles,h) || (type!=TINYRT_WS_TEXT && type!=TINYRT_WS_BINARY) ||
+       length>TINYRT_WS_MESSAGE_MAX_BYTES) return -1;
+    const void *data;
+    if(!span(r,ptr,length,&data)) return -1;
+    return r->host.device->ws_send(h,type,data,length);
+}
+
+static int32_t ws_recv(wasm_exec_env_t e,int32_t h,uint32_t ptr,uint32_t capacity,uint32_t type_ptr)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->ws_handles,h) || !capacity || capacity>TINYRT_WS_MESSAGE_MAX_BYTES) return -1;
+    void *dst=guest_span(r,ptr,capacity);
+    uint8_t *type_out=guest_span(r,type_ptr,sizeof(uint32_t));
+    if(!dst || !type_out) return -1;
+    uint32_t type=0;
+    int32_t rc=r->host.device->ws_recv(h,dst,capacity,&type);
+    if(rc>=0) memcpy(type_out,&type,sizeof(type));
+    return rc;
+}
+
+static int32_t ws_close(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK) || !owned(r->ws_handles,h)) return -1;
+    r->host.device->ws_close(h);
+    r->ws_handles&=~(1u<<h);
+    return 0;
+}
+
+static int32_t sock_open(wasm_exec_env_t e,uint32_t type,uint32_t host_ptr,uint32_t host_len,uint32_t port)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || type<TINYRT_SOCK_TCP || type>TINYRT_SOCK_UDP || !host_len ||
+       host_len>TINYRT_SOCK_HOST_MAX_BYTES || !port || port>65535) return -1;
+    const char *host=guest_span(r,host_ptr,host_len);
+    if(!host) return -1;
+    for(uint32_t i=0;i<host_len;i++) {
+        char c=host[i];
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c==':'||c=='_')) return -1;
+    }
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!r->wifi_configured || !d || !d->sock_open || !d->sock_state || !d->sock_send || !d->sock_recv || !d->sock_close) return -2;
+    int32_t h=d->sock_open(type,host,host_len,port,net_idle(r));
+    if(h>0 && h<32) r->sock_handles|=1u<<h;
+    return h;
+}
+
+static int32_t sock_state(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
+    return owned(r->sock_handles,h) ? r->host.device->sock_state(h) : TINYRT_NET_IDLE;
+}
+
+static int32_t sock_send(wasm_exec_env_t e,int32_t h,uint32_t ptr,uint32_t length)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->sock_handles,h) || !length || length>TINYRT_NET_IO_MAX_BYTES) return -1;
+    const void *data;
+    if(!span(r,ptr,length,&data)) return -1;
+    return r->host.device->sock_send(h,data,length);
+}
+
+static int32_t sock_recv(wasm_exec_env_t e,int32_t h,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!net_ready(r) || !owned(r->sock_handles,h) || !capacity || capacity>TINYRT_NET_IO_MAX_BYTES) return -1;
+    void *dst=guest_span(r,ptr,capacity);
+    return dst ? r->host.device->sock_recv(h,dst,capacity) : -1;
+}
+
+static int32_t sock_close(wasm_exec_env_t e,int32_t h)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_NETWORK) || !owned(r->sock_handles,h)) return -1;
+    r->host.device->sock_close(h);
+    r->sock_handles&=~(1u<<h);
+    return 0;
+}
+
+/* Level 9 focus text, REMOTE_INPUT. Invalid use returns -1 instead of trapping. */
+static bool focus_text_valid(const char *text,uint32_t length,bool multiline)
+{
+    uint32_t start=0;
+    for(uint32_t i=0;i<=length;i++) {
+        if(i<length && text[i]!='\n') continue;
+        if(i<length && !multiline) return false;
+        if(!utf8((const uint8_t *)text+start,i-start,false)) return false;
+        start=i+1;
+    }
+    return true;
+}
+
+static int32_t text_focus(wasm_exec_env_t e,uint32_t flags,uint32_t max,uint32_t hint_ptr,uint32_t hint_len,
+                          uint32_t text_ptr,uint32_t text_len,int32_t caret)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT) || r->callback>2) return -1;
+    if((flags&~(TINYRT_TEXT_SECRET|TINYRT_TEXT_MULTILINE|TINYRT_TEXT_KIND_MASK)) ||
+       (flags&TINYRT_TEXT_KIND_MASK)>TINYRT_TEXT_KIND_MAX || !max || max>TINYRT_FOCUS_TEXT_MAX ||
+       hint_len>TINYRT_FOCUS_HINT_MAX || text_len>max || caret<-1 || caret>(int32_t)text_len) return -1;
+    const void *hint,*text;
+    if(!span(r,hint_ptr,hint_len,&hint) || !span(r,text_ptr,text_len,&text)) return -1;
+    if((hint_len && !utf8(hint,hint_len,false)) ||
+       !focus_text_valid(text,text_len,(flags&TINYRT_TEXT_MULTILINE)!=0)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!d || !d->text_focus || !d->text_blur || !d->text_set || !d->text_value) return -2;
+    return d->text_focus(flags,max,hint,hint_len,text,text_len,caret);
+}
+
+static int32_t text_blur(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT) || r->callback>2) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->text_blur ? d->text_blur() : 0;
+}
+
+static int32_t text_set(wasm_exec_env_t e,uint32_t ptr,uint32_t length,int32_t caret)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT) || r->callback>2 ||
+       length>TINYRT_FOCUS_TEXT_MAX || caret<-1 || caret>(int32_t)length) return -1;
+    const void *text;
+    if(!span(r,ptr,length,&text) || !focus_text_valid(text,length,true)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->text_set ? d->text_set(text,length,caret) : -2;
+}
+
+static int32_t text_value(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT) || r->callback>2 || capacity>TINYRT_FOCUS_TEXT_MAX) return -1;
+    const void *dst;
+    if(!span(r,ptr,capacity,&dst)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    return d && d->text_value ? d->text_value((void *)dst,capacity) : -2;
+}
+
 static int32_t mic_open(wasm_exec_env_t e,uint32_t rate,uint32_t flags)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
     if(r->callback>1 || rate!=16000 || !flags || (flags&~7u)) return fail(r,"invalid microphone open");
-    if((flags&TINYRT_MIC_PCM) && (r->policy.permissions&TINYRT_PERMISSION_NETWORK)) return -2;
     if(r->mic_flags) return 1;
     const tinyrt_device_api_t *d=r->host.device;
     if(!d || !d->mic_open || !d->mic_close) return -2;
@@ -559,6 +865,7 @@ static void release_devices(tinyrt_runtime_t *r)
         r->link_opened=false;
     }
     release_https(r);
+    release_net(r);
     if(r->wifi_configured) {
         r->host.device->wifi_reset();
         r->wifi_configured=false;
@@ -588,7 +895,6 @@ static int32_t mic_copy(wasm_exec_env_t e,uint32_t ptr,uint32_t size,uint32_t mo
     tinyrt_runtime_t *r=context(e);
     const uint32_t stride=mode==TINYRT_MIC_PCM?2u:(uint32_t)sizeof(tinyrt_mic_frame_t);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
-    if(mode==TINYRT_MIC_PCM && (r->policy.permissions&TINYRT_PERMISSION_NETWORK)) return -2;
     if(r->callback!=1 || !(r->mic_flags&mode) || size>4096 || size%stride)
         return fail(r,"invalid microphone read");
     void *dst=size?guest_span(r,ptr,size):NULL;
@@ -863,12 +1169,20 @@ static int32_t sys_info(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
     if (length>=52) size=52;
     if (length>=56) size=56;
     if (r->policy.min_api_level>=5 && length>=sizeof(fields)) size=sizeof(fields);
+    /* Level 9 appends the Wi-Fi station MAC and two zero bytes. */
+    const uint32_t v9_size=(uint32_t)sizeof(fields)+8u;
+    if (r->policy.min_api_level>=9 && length>=v9_size) size=v9_size;
     if(!wasm_runtime_validate_app_addr(r->instance,ptr,size)) return fail(r,"sys_info out of bounds");
-    void *dst=wasm_runtime_addr_app_to_native(r->instance,ptr);
+    uint8_t *dst=wasm_runtime_addr_app_to_native(r->instance,ptr);
     if(!dst) return fail(r,"sys_info out of bounds");
-    if (size==sizeof(fields) && r->host.device && r->host.device->sys_state)
+    if (size>=sizeof(fields) && r->host.device && r->host.device->sys_state)
         r->host.device->sys_state(fields+14);
-    memcpy(dst,fields,size);
+    memcpy(dst,fields,size<sizeof(fields)?size:sizeof(fields));
+    if (size==v9_size) {
+        uint8_t mac[8]={0};
+        if(!r->host.device || !r->host.device->wifi_mac || r->host.device->wifi_mac(mac)) memset(mac,0,sizeof(mac));
+        memcpy(dst+sizeof(fields),mac,sizeof(mac));
+    }
     return 0;
 }
 static int32_t text_measure(wasm_exec_env_t e,uint32_t ptr,uint32_t len,uint32_t font_px,
@@ -934,6 +1248,12 @@ static NativeSymbol natives[] = {
     { "haptic_pattern", (void *)haptic_pattern, "(ii)i", NULL },
     { "haptic_pulse", (void *)haptic_pulse, "(ii)i", NULL },
     { "haptic_stop", (void *)haptic_stop, "()i", NULL },
+    { "http_close", (void *)http_close, "(i)i", NULL },
+    { "http_header", (void *)http_header, "(iiiii)i", NULL },
+    { "http_read", (void *)http_read, "(iii)i", NULL },
+    { "http_request", (void *)http_request, "(iiiiiii)i", NULL },
+    { "http_status", (void *)http_status, "(i)i", NULL },
+    { "http_write", (void *)http_write, "(iii)i", NULL },
     { "https_cancel", (void *)https_cancel, "()i", NULL },
     { "https_get", (void *)https_get, "(ii)i", NULL },
     { "https_read", (void *)https_read, "(ii)i", NULL },
@@ -950,22 +1270,37 @@ static NativeSymbol natives[] = {
     { "mic_gain", (void *)mic_gain, "(i)i", NULL },
     { "mic_open", (void *)mic_open, "(ii)i", NULL },
     { "mic_read", (void *)mic_read, "(ii)i", NULL },
+    { "net_timeout", (void *)net_timeout, "(ii)i", NULL },
     { "now_ms", (void *)now_ms, "()i", NULL },
     { "random_u32", (void *)random_u32, "()i", NULL },
     { "runtime_backend", (void *)runtime_backend, "()i", NULL },
     { "screen_keep_on", (void *)screen_keep_on, "(i)i", NULL },
+    { "sock_close", (void *)sock_close, "(i)i", NULL },
+    { "sock_open", (void *)sock_open, "(iiii)i", NULL },
+    { "sock_recv", (void *)sock_recv, "(iii)i", NULL },
+    { "sock_send", (void *)sock_send, "(iii)i", NULL },
+    { "sock_state", (void *)sock_state, "(i)i", NULL },
     { "sys_info", (void *)sys_info, "(ii)i", NULL },
+    { "text_blur", (void *)text_blur, "()i", NULL },
+    { "text_focus", (void *)text_focus, "(iiiiiii)i", NULL },
     { "text_measure", (void *)text_measure, "(iiiii)i", NULL },
     { "text_prompt", (void *)text_prompt, "(iiiii)i", NULL },
     { "text_read", (void *)text_read, "(ii)i", NULL },
+    { "text_set", (void *)text_set, "(iii)i", NULL },
+    { "text_value", (void *)text_value, "(ii)i", NULL },
     { "time_local", (void *)time_local, "(ii)i", NULL },
     { "time_subscribe", (void *)time_subscribe, "(i)i", NULL },
     { "wifi_configure", (void *)wifi_configure, "(iiii)i", NULL },
-    { "wifi_status", (void *)wifi_status, "()i", NULL }
+    { "wifi_status", (void *)wifi_status, "()i", NULL },
+    { "ws_close", (void *)ws_close, "(i)i", NULL },
+    { "ws_open", (void *)ws_open, "(iiii)i", NULL },
+    { "ws_recv", (void *)ws_recv, "(iiii)i", NULL },
+    { "ws_send", (void *)ws_send, "(iiii)i", NULL },
+    { "ws_state", (void *)ws_state, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 0, 0, 0, 1, 2, 5, 5, 2, 2, 1, 4, 0 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 8, 0, 0, 256, 0, 1, 4096, 4096, 8, 8, 2048, 2048 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 1, 2, 1, 3, 2, 5, 8, 8, 3, 3, 7, 7 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -1383,7 +1718,7 @@ tinyrt_status_t tinyrt_runtime_init(tinyrt_runtime_t *r, int32_t width, int32_t 
 }
 tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t x, int32_t y, int32_t arg)
 {
-    if (!r || !r->ready || r->stopped || kind < 1 || kind > 15) return TINYRT_INVALID_ARGUMENT;
+    if (!r || !r->ready || r->stopped || kind < 1 || kind > TINYRT_EV_EDIT) return TINYRT_INVALID_ARGUMENT;
     if (r->failed) return TINYRT_VERIFY_FAILED;
     if(kind==7 && (r->hardware_events&(1u<<7))) {
         if(!(r->policy.permissions&TINYRT_PERMISSION_SENSOR)) return TINYRT_INVALID_ARGUMENT;
@@ -1396,6 +1731,9 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
     if (kind>=14 && !(r->policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT)) return TINYRT_INVALID_ARGUMENT;
     if (kind==14 && ((uint32_t)x>3 || (uint32_t)y>128 || (uint32_t)arg>1)) return TINYRT_INVALID_ARGUMENT;
     if (kind==15 && ((uint32_t)x>3 || y || arg)) return TINYRT_INVALID_ARGUMENT;
+    if (kind==TINYRT_EV_EDIT && (x<-1 || x>(int32_t)TINYRT_FOCUS_TEXT_MAX || y<0 || y>(int32_t)TINYRT_FOCUS_TEXT_MAX ||
+        ((uint32_t)arg&~(TINYRT_EDIT_SOURCE_MASK|TINYRT_EDIT_COMMIT|TINYRT_EDIT_CANCEL|TINYRT_EDIT_FOCUS_LOST))))
+        return TINYRT_INVALID_ARGUMENT;
     if (kind >= 3 && kind<13 && !((r->input_events|r->hardware_events) & (1u << kind))) return TINYRT_INVALID_ARGUMENT;
     if ((kind == 1 || kind == 3 || kind == 4) && (x < 0 || y < 0 || x >= r->width || y >= r->height)) return TINYRT_INVALID_ARGUMENT;
     if (kind == 6 && (x != 1 || (y != 0 && y != 1) || arg != 0)) return TINYRT_INVALID_ARGUMENT;

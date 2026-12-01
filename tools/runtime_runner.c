@@ -57,7 +57,7 @@ static int32_t sim_datetime(int32_t values[9]) {
 }
 /* Offline response selected by the preview operator. Advance virtual time to
  * finish the request so pending, cancellation and short reads are testable. */
-static uint8_t sim_https_body[TINYRT_HTTPS_BODY_MAX_BYTES];
+static uint8_t sim_https_body[TINYRT_HTTP_BODY_MAX_BYTES];
 static uint32_t sim_https_size,sim_https_start;
 static bool sim_https_available,sim_https_active,sim_wifi_configured;
 
@@ -135,6 +135,7 @@ static int32_t sim_https_read(void *dst,uint32_t capacity)
 {
     if(!sim_https_active) return -1;
     if(now_ms_value==sim_https_start) return TINYRT_HTTPS_PENDING;
+    if(sim_https_size>TINYRT_HTTPS_BODY_MAX_BYTES) { sim_https_active=false; return -1; }
     if(capacity<sim_https_size) return TINYRT_HTTPS_SHORT_BUFFER;
     memcpy(dst,sim_https_body,sim_https_size);
     sim_https_active=false;
@@ -144,6 +145,164 @@ static int32_t sim_https_read(void *dst,uint32_t capacity)
 static void sim_https_cancel(void)
 {
     sim_https_active=false;
+}
+
+/* Level 9 offline network. HTTP answers 200 with the --https-response body one
+ * virtual millisecond later and streams it in 1 KiB pieces; uploads are counted
+ * and discarded. WebSocket and sockets are echo peers: whatever is sent comes back. */
+#define SIM_NET_SLOTS 2
+#define SIM_QUEUE 8u
+typedef struct { uint32_t type,length; uint8_t data[TINYRT_NET_IO_MAX_BYTES]; } sim_msg_t;
+typedef struct { bool used,stream,body_done; uint32_t start,offset,uploaded; } sim_http_t;
+typedef struct { bool used,udp; uint32_t start,head,count,bytes; sim_msg_t queue[SIM_QUEUE]; } sim_peer_t;
+static sim_http_t sim_http[SIM_NET_SLOTS+1];
+static sim_peer_t sim_ws[SIM_NET_SLOTS+1],sim_sock[SIM_NET_SLOTS+1];
+static int32_t sim_slot(bool used0,bool used1) { return !used0 ? 1 : !used1 ? 2 : 0; }
+static int32_t sim_http_request(uint32_t method,const char *url,uint32_t url_len,const char *headers,
+    uint32_t headers_len,const void *body,uint32_t body_len,uint32_t total_ms,uint32_t idle_ms)
+{
+    (void)url;(void)url_len;(void)headers;(void)headers_len;(void)body;(void)body_len;(void)total_ms;(void)idle_ms;
+    if(!sim_https_available || !sim_wifi_configured) return -2;
+    int32_t h=sim_slot(sim_http[1].used,sim_http[2].used);
+    if(h) sim_http[h]=(sim_http_t){true,(method&TINYRT_HTTP_STREAM_BODY)!=0,!(method&TINYRT_HTTP_STREAM_BODY),now_ms_value,0,0};
+    return h;
+}
+static int32_t sim_http_write(int32_t h,const void *data,uint32_t length)
+{
+    (void)data;
+    if(!sim_http[h].stream || sim_http[h].body_done) return -1;
+    if(!length) { sim_http[h].body_done=true; return 0; }
+    sim_http[h].uploaded+=length;
+    return (int32_t)length;
+}
+static int32_t sim_http_status(int32_t h)
+{
+    return !sim_http[h].body_done || now_ms_value==sim_http[h].start ? TINYRT_NET_PENDING : 200;
+}
+static int32_t sim_http_read(int32_t h,void *dst,uint32_t capacity)
+{
+    if(sim_http_status(h)!=200) return TINYRT_NET_PENDING;
+    uint32_t left=sim_https_size-sim_http[h].offset,n=left<capacity?left:capacity;
+    if(n>1024) n=1024;
+    memcpy(dst,sim_https_body+sim_http[h].offset,n);
+    sim_http[h].offset+=n;
+    return (int32_t)n;
+}
+static int32_t sim_http_header(int32_t h,const char *name,uint32_t name_len,void *dst,uint32_t capacity)
+{
+    static const char type[]="application/octet-stream";
+    if(sim_http_status(h)!=200) return TINYRT_NET_PENDING;
+    static const char wanted[]="content-type";
+    if(name_len!=sizeof wanted-1) return -2;
+    for(uint32_t i=0;i<name_len;i++) {
+        char c=name[i];
+        if(c>='A' && c<='Z') c=(char)(c-'A'+'a');
+        if(c!=wanted[i]) return -2;
+    }
+    if(capacity<sizeof type-1) return TINYRT_NET_SHORT_BUFFER;
+    memcpy(dst,type,sizeof type-1);
+    return (int32_t)(sizeof type-1);
+}
+static void sim_http_close(int32_t h) { sim_http[h].used=false; }
+static int32_t sim_peer_open(sim_peer_t *peers,bool udp)
+{
+    if(!sim_https_available || !sim_wifi_configured) return -2;
+    int32_t h=sim_slot(peers[1].used,peers[2].used);
+    if(h) { memset(&peers[h],0,sizeof peers[h]);peers[h].used=true;peers[h].udp=udp;peers[h].start=now_ms_value; }
+    return h;
+}
+static int32_t sim_peer_state(sim_peer_t *p) { return now_ms_value==p->start ? TINYRT_NET_CONNECTING : TINYRT_NET_OPEN; }
+static bool sim_peer_push(sim_peer_t *p,uint32_t type,const void *data,uint32_t length)
+{
+    if(sim_peer_state(p)!=TINYRT_NET_OPEN || p->count==SIM_QUEUE) return false;
+    sim_msg_t *m=&p->queue[(p->head+p->count++)%SIM_QUEUE];
+    m->type=type;m->length=length;
+    if(length) memcpy(m->data,data,length);
+    return true;
+}
+static int32_t sim_peer_pop(sim_peer_t *p,void *dst,uint32_t capacity,uint32_t *type,bool whole)
+{
+    if(!p->count) return TINYRT_NET_PENDING;
+    sim_msg_t *m=&p->queue[p->head];
+    uint32_t n=m->length-p->bytes;
+    if(whole && capacity<n) return TINYRT_NET_SHORT_BUFFER;
+    if(n>capacity) n=capacity;
+    if(n) memcpy(dst,m->data+p->bytes,n);
+    if(type) *type=m->type;
+    p->bytes+=n;
+    if(p->bytes==m->length) { p->head=(p->head+1)%SIM_QUEUE;p->count--;p->bytes=0; }
+    return (int32_t)n;
+}
+static int32_t sim_ws_open(const char *url,uint32_t url_len,const char *headers,uint32_t headers_len,uint32_t timeout_ms)
+{ (void)url;(void)url_len;(void)headers;(void)headers_len;(void)timeout_ms; return sim_peer_open(sim_ws,false); }
+static int32_t sim_ws_state(int32_t h) { return sim_peer_state(&sim_ws[h]); }
+static int32_t sim_ws_send(int32_t h,uint32_t type,const void *data,uint32_t length)
+{ return sim_peer_push(&sim_ws[h],type,data,length) ? 0 : 1; }
+static int32_t sim_ws_recv(int32_t h,void *dst,uint32_t capacity,uint32_t *type)
+{ return sim_peer_pop(&sim_ws[h],dst,capacity,type,true); }
+static void sim_ws_close(int32_t h) { sim_ws[h].used=false; }
+static int32_t sim_sock_open(uint32_t type,const char *host,uint32_t host_len,uint32_t port,uint32_t timeout_ms)
+{ (void)host;(void)host_len;(void)port;(void)timeout_ms; return sim_peer_open(sim_sock,type==TINYRT_SOCK_UDP); }
+static int32_t sim_sock_state(int32_t h) { return sim_peer_state(&sim_sock[h]); }
+static int32_t sim_sock_send(int32_t h,const void *data,uint32_t length)
+{
+    if(sim_sock[h].udp && length>TINYRT_SOCK_DATAGRAM_MAX_BYTES) return -1;
+    return sim_peer_push(&sim_sock[h],0,data,length) ? (int32_t)length : 0;
+}
+static int32_t sim_sock_recv(int32_t h,void *dst,uint32_t capacity)
+{ return sim_peer_pop(&sim_sock[h],dst,capacity,NULL,sim_sock[h].udp); }
+static void sim_sock_close(int32_t h) { sim_sock[h].used=false; }
+/* Level 9 focus text. The runner prints each focus, set and blur so tests can
+ * assert them; the "edit" command plays the phone's side. */
+static bool sim_focused;
+static uint32_t sim_focus_flags,sim_focus_max,sim_value_len;
+static uint8_t sim_value[TINYRT_FOCUS_TEXT_MAX];
+static void print_hex(const char *label,const void *data,uint32_t length)
+{
+    printf(" %s=",label);
+    for(uint32_t i=0;i<length;i++) printf("%02x",((const uint8_t *)data)[i]);
+}
+static void print_focus_value(void)
+{
+    if(sim_focus_flags&TINYRT_TEXT_SECRET) printf(" text_len=%u",(unsigned)sim_value_len);
+    else print_hex("text",sim_value,sim_value_len);
+    printf("\n");
+}
+static int32_t sim_text_focus(uint32_t flags,uint32_t max,const char *hint,uint32_t hint_len,
+                              const char *text,uint32_t text_len,int32_t caret)
+{
+    sim_focused=true;sim_focus_flags=flags;sim_focus_max=max;sim_value_len=text_len;
+    if(text_len) memcpy(sim_value,text,text_len);
+    printf("text_focus: flags=%u max=%u caret=%d",(unsigned)flags,(unsigned)max,(int)caret);
+    print_hex("hint",hint,hint_len);print_focus_value();
+    return sim_link_state ? 0 : -2;
+}
+static int32_t sim_text_blur(void)
+{
+    if(sim_focused) printf("text_blur\n");
+    sim_focused=false;sim_value_len=0;memset(sim_value,0,sizeof(sim_value));
+    return 0;
+}
+static int32_t sim_text_set(const char *text,uint32_t length,int32_t caret)
+{
+    if(!sim_focused || length>sim_focus_max) return !sim_focused ? -2 : -1;
+    sim_value_len=length;
+    if(length) memcpy(sim_value,text,length);
+    printf("text_set: caret=%d",(int)caret);print_focus_value();
+    return 0;
+}
+static int32_t sim_text_value(void *dst,uint32_t capacity)
+{
+    if(!sim_focused) return -2;
+    if(capacity<sim_value_len) return TINYRT_NET_SHORT_BUFFER;
+    if(sim_value_len) memcpy(dst,sim_value,sim_value_len);
+    return (int32_t)sim_value_len;
+}
+static int32_t sim_wifi_mac(uint8_t mac[6])
+{
+    static const uint8_t fixed[6]={0x02,0x00,0x00,0x00,0x00,0x01};
+    memcpy(mac,fixed,sizeof(fixed));
+    return 0;
 }
 
 static uint32_t sim_audio_bytes,sim_audio_ms;
@@ -190,6 +349,12 @@ static const tinyrt_device_api_t sim_device={
     .text_prompt=sim_text_prompt,.text_read=sim_text_read,
     .wifi_configure=sim_wifi_configure,.wifi_status=sim_wifi_status,.wifi_reset=sim_wifi_reset,
     .https_get=sim_https_get,.https_read=sim_https_read,.https_cancel=sim_https_cancel,
+    .http_request=sim_http_request,.http_write=sim_http_write,.http_status=sim_http_status,
+    .http_read=sim_http_read,.http_header=sim_http_header,.http_close=sim_http_close,
+    .ws_open=sim_ws_open,.ws_state=sim_ws_state,.ws_send=sim_ws_send,.ws_recv=sim_ws_recv,.ws_close=sim_ws_close,
+    .sock_open=sim_sock_open,.sock_state=sim_sock_state,.sock_send=sim_sock_send,.sock_recv=sim_sock_recv,
+    .sock_close=sim_sock_close,.wifi_mac=sim_wifi_mac,
+    .text_focus=sim_text_focus,.text_blur=sim_text_blur,.text_set=sim_text_set,.text_value=sim_text_value,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
     .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state
 };
@@ -429,7 +594,7 @@ int main(int argc, char **argv) {
     tinyrt_status_t result=tinyrt_runtime_create(bytes,(uint32_t)length,&policy,&host,&rt);
     if (result!=TINYRT_OK) { emit("create",result,"Wasm load rejected",0); exit_code=1; goto done; }
     if (cycle(rt,"init",1,0,466,466,0)!=TINYRT_OK) { exit_code=1; goto done; }
-    char line[320];
+    char line[1024];
     while (fgets(line,sizeof(line),stdin)) {
         if (!strchr(line,'\n') && !feof(stdin)) { exit_code=usage(); break; }
         char *op=strtok(line," \t\r\n");
@@ -442,6 +607,27 @@ int main(int argc, char **argv) {
             if(!rt || !sim_link_state || state==sim_link_state) continue;
             sim_link_state=state;
             result=cycle(rt,op,0,15,state,0,0);
+        } else if(!strcmp(op,"edit")) {
+            /* edit <flags 0..7: 1 COMMIT 2 CANCEL 4 FOCUS_LOST> <caret -1..256> <hex value or -> */
+            int32_t flags,caret;
+            uint8_t value[TINYRT_FOCUS_TEXT_MAX];
+            size_t hex=extra ? strlen(extra) : 0;
+            bool keep=extra && !strcmp(extra,"-");
+            if(!parse_range(a,0,7,&flags) || !parse_range(b,-1,(int32_t)TINYRT_FOCUS_TEXT_MAX,&caret) || !extra ||
+               strtok(NULL," \t\r\n") || (!keep && (hex%2 || hex/2>sizeof(value)))) {exit_code=usage();break;}
+            for(size_t i=0;!keep && i<hex/2;i++) {
+                int hi=hex_digit(extra[2*i]),lo=hex_digit(extra[2*i+1]);
+                if(hi<0 || lo<0) {exit_code=usage();break;}
+                value[i]=(uint8_t)((hi<<4)|lo);
+            }
+            if(exit_code) break;
+            if(!rt || !sim_focused || !(policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT)) continue;
+            if(!keep) {
+                if(hex/2>sim_focus_max) continue;
+                sim_value_len=(uint32_t)(hex/2);
+                memcpy(sim_value,value,sim_value_len);
+            }
+            result=cycle(rt,op,0,TINYRT_EV_EDIT,caret,(int32_t)sim_value_len,1|(flags<<8));
         } else if(!strcmp(op,"text")) {
             int32_t source,field;
             if(!parse_range(a,0,1,&source) || !parse_range(b,0,3,&field) ||

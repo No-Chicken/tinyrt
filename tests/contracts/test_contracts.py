@@ -21,7 +21,7 @@ class ContractTests(unittest.TestCase):
         self.assertIn({'name':'haptic_pulse','signature':'(ii)i','permission':32,'since_level':1},spec['imports'])
         self.assertIn({'name':'haptic_stop','signature':'()i','permission':32,'since_level':1},spec['imports'])
         self.assertEqual(spec['haptic']['max_duration_ms'],2000)
-        self.assertEqual(spec['haptic']['stages'],['init','event'])
+        self.assertEqual(spec['haptic']['stages'],['init','event','render'])
 
     def test_microphone_abi(self):
         spec = json.loads((ROOT / 'contracts/abi-v1.json').read_bytes())
@@ -36,7 +36,7 @@ class ContractTests(unittest.TestCase):
         self.assertIn({'name':'audio_play','signature':'(iii)i','permission':16,'since_level':1},spec['imports'])
         self.assertEqual(spec['audio']['max_bytes'],32000)
         self.assertEqual(spec['audio']['sample_rate'],16000)
-        self.assertEqual(spec['audio']['stages'],['init','event'])
+        self.assertEqual(spec['audio']['stages'],['init','event','render'])
 
     def test_authoritative_contract_is_present(self):
         self.assertTrue((ROOT / "contracts/abi-v1.json").is_file(), "core must own ABI v1 contract")

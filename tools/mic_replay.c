@@ -84,7 +84,7 @@ int32_t mic_replay_open(uint32_t now,uint32_t flags)
 {
     if(!wav.file) return -2;
     if(mic.flags) return 1;
-    if((flags&TINYRT_MIC_PCM) && !reserve(&mic.pcm,TINYRT_MIC_RATE*2)) goto unavailable;
+    if((flags&TINYRT_MIC_PCM) && !reserve(&mic.pcm,TINYRT_MIC_RING_FRAMES*TINYRT_MIC_HOP*sizeof(int16_t))) goto unavailable;
     if(flags&TINYRT_MIC_FEATURES) {
         mic.fx=malloc(tinyrt_mic_fx_size());
         if(!mic.fx || !reserve(&mic.features,TINYRT_MIC_RING_FRAMES*sizeof(tinyrt_mic_frame_t)))

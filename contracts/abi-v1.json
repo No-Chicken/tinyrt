@@ -1,12 +1,14 @@
 {
   "abi_version": 1,
-  "api_level": 9,
+  "api_level": 10,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
     "level_4": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 2048},
-    "level_5": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 8192}
+    "level_5": {"commands": 144, "text_bytes": 95, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 8192},
+    "level_10": {"commands": 144, "text_bytes": 255, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 8192}
   },
+  "level_10": {"invalid_arguments": "Ordinary stage and range errors return -1. Permission violations and invalid Wasm memory still trap.", "media": "Audio and haptics may also run during render.", "input": "input_events, imu_config and time_subscribe may also run during event."},
   "text_flags": {"WRAP": 16},
   "imports": [
     {
@@ -14,9 +16,7 @@
       "signature": "(ii)i",
       "permission": 512,
       "since_level": 4,
-      "stages": [
-        "event"
-      ],
+      "stages": ["init", "event", "render"],
       "limits": "ACC_DATA (kind 13), ≤ 58 bytes, 一次读取 / one successful read per event",
       "errors": "实际字节数 / bytes read；−1 缓冲区过小，可在本次回调重试 / short buffer, retry in same callback；−2 无消息 / no message"
     },
@@ -30,7 +30,7 @@
         "event"
       ],
       "limits": "type 0x70..0x7f, 0..58 bytes, 间隔 / spacing ≥ 20 ms",
-      "errors": "0 成功 / sent；1 限速 / rate limited；−1 发送失败 / I/O failure；−2 未连接 / disconnected；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / sent；1 限速 / rate limited；−1 发送失败 / I/O failure；−2 未连接 / disconnected；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "asset_read",
@@ -55,7 +55,7 @@
         "render",
         "stop"
       ],
-      "limits": "PCM16 LE mono, 16 kHz, 8000 bytes / 250 ms",
+      "limits": "PCM16 LE mono, 16 kHz; Level 10 queue: 32000 bytes / 1000 ms",
       "errors": "空闲字节，0 队列满 / free bytes, 0 when full；−2 不可用 / unavailable"
     },
     {
@@ -63,24 +63,18 @@
       "signature": "(ii)i",
       "permission": 16,
       "since_level": 4,
-      "stages": [
-        "init",
-        "event"
-      ],
+      "stages": ["init", "event", "render"],
       "limits": "20..7999 Hz, 1..1000 ms",
-      "errors": "0 成功 / success；−2 忙或不可用 / busy or unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 忙或不可用 / busy or unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "audio_write",
       "signature": "(ii)i",
       "permission": 16,
       "since_level": 4,
-      "stages": [
-        "init",
-        "event"
-      ],
-      "limits": "PCM16 LE mono, 16 kHz, 正偶数字节，每次最多接收 8000 / positive even length, accepts at most 8000 bytes per call",
-      "errors": "已接收字节数，可部分写入 / bytes accepted, may be partial；−2 忙或不可用 / busy or unavailable；非法调用触发 trap / invalid use traps"
+      "stages": ["init", "event", "render"],
+      "limits": "PCM16 LE mono, 16 kHz, 正偶数字节，Level 10 单次最多 32000，旧包单次最多 8000 / positive even length, at most 32000 bytes at Level 10 and 8000 for older packages",
+      "errors": "已接收字节数，可部分写入 / bytes accepted, may be partial；−2 忙或不可用 / busy or unavailable；非法阶段或参数：Level 10 返回 −1，旧包触发 trap / invalid stage or value returns -1 at Level 10; earlier levels trap"
     },
     {
       "name": "battery_info",
@@ -94,7 +88,7 @@
         "stop"
       ],
       "limits": "tinyrt_battery_t, 4 × i32 LE (16 bytes)",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "blob_read",
@@ -155,8 +149,8 @@
         "render",
         "stop"
       ],
-      "limits": "10..100%",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "limits": "10..100%，Level 10 钳位到此范围 / clamped at Level 10",
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "draw_arc",
@@ -284,12 +278,9 @@
       "signature": "(ii)i",
       "permission": 32,
       "since_level": 4,
-      "stages": [
-        "init",
-        "event"
-      ],
+      "stages": ["init", "event", "render"],
       "limits": "1..32 个交替开关时段 / alternating on-off steps, 1..2000 ms each, total ≤ 10000 ms, 60%",
-      "errors": "0 成功 / success；−2 忙或不可用 / busy or unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 忙或不可用 / busy or unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "haptic_pulse",
@@ -425,11 +416,9 @@
       "signature": "(ii)i",
       "permission": 128,
       "since_level": 3,
-      "stages": [
-        "init"
-      ],
+      "stages": ["init", "event"],
       "limits": "15 / 30 / 60 / 120 Hz, mask 0..7",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "imu_read",
@@ -443,7 +432,7 @@
         "stop"
       ],
       "limits": "tinyrt_imu_t, 7 × 32-bit LE (28 bytes)",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "input_events",
@@ -493,10 +482,7 @@
       "signature": "()i",
       "permission": 4096,
       "since_level": 8,
-      "stages": [
-        "init",
-        "event"
-      ],
+      "stages": ["init", "event", "render", "stop"],
       "limits": "本应用的 BLE 输入窗口 / guest BLE input window",
       "errors": "0 关闭、1 广播、2 已认证、3 会话活动 / closed, advertising, authenticated, active"
     },
@@ -517,11 +503,9 @@
       "signature": "(ii)i",
       "permission": 64,
       "since_level": 3,
-      "stages": [
-        "event"
-      ],
+      "stages": ["init", "event", "render"],
       "limits": "FEATURES flag required; 0..4096 bytes, multiple of 32.",
-      "errors": "Bytes read, 0 if empty; -2 unavailable; invalid use traps."
+      "errors": "Bytes read, 0 if empty; -2 unavailable; invalid stage or value returns -1 at Level 10; earlier levels trap."
     },
     {
       "name": "mic_gain",
@@ -533,7 +517,7 @@
         "event"
       ],
       "limits": "Open microphone, 0..42 dB rounded down to 6 dB steps.",
-      "errors": "Effective dB; -2 unavailable; invalid use traps."
+      "errors": "Effective dB; -2 unavailable; invalid stage or value returns -1 at Level 10; earlier levels trap."
     },
     {
       "name": "mic_open",
@@ -544,19 +528,17 @@
         "init",
         "event"
       ],
-      "limits": "16000 Hz mono, flags PCM=1, LEVEL=2, FEATURES=4; at least one. NETWORK no longer restricts PCM.",
-      "errors": "0 opened, 1 busy, -2 unavailable; invalid use traps."
+      "limits": "16000 Hz mono, two-second FIFO, flags PCM=1, LEVEL=2, FEATURES=4; at least one. NETWORK no longer restricts PCM.",
+      "errors": "0 opened, 1 busy, -2 unavailable; invalid stage or value returns -1 at Level 10; earlier levels trap."
     },
     {
       "name": "mic_read",
       "signature": "(ii)i",
       "permission": 64,
       "since_level": 3,
-      "stages": [
-        "event"
-      ],
+      "stages": ["init", "event", "render"],
       "limits": "PCM flag required; PCM16 LE, 0..4096 even bytes.",
-      "errors": "Bytes read, 0 if empty; -2 unavailable; invalid use traps."
+      "errors": "Bytes read, 0 if empty; -2 unavailable; invalid stage or value returns -1 at Level 10; earlier levels trap."
     },
     {
       "name": "net_timeout",
@@ -576,6 +558,86 @@
       "signature": "()i",
       "permission": 8,
       "since_level": 1
+    },
+    {
+      "name": "opus_dec_close",
+      "signature": "()i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "Close the decoder; repeated closes succeed. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
+    },
+    {
+      "name": "opus_dec_open",
+      "signature": "()i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "Open one 16 kHz mono decoder. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
+    },
+    {
+      "name": "opus_decode",
+      "signature": "(iiii)i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "Returns PCM16 bytes. Empty input requests packet loss concealment. Source and destination must not overlap. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
+    },
+    {
+      "name": "opus_enc_close",
+      "signature": "()i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "Close the encoder; repeated closes succeed. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
+    },
+    {
+      "name": "opus_enc_open",
+      "signature": "(iii)i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "Open one 16 kHz mono encoder: 20/40/60 ms, bitrate 0 for automatic, complexity 0..10. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
+    },
+    {
+      "name": "opus_encode",
+      "signature": "(iiii)i",
+      "permission": 80,
+      "since_level": 10,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "One PCM16 frame; source and destination must not overlap. Returns packet bytes. Requires AUDIO or MIC.",
+      "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
     },
     {
       "name": "random_u32",
@@ -609,7 +671,7 @@
         "stop"
       ],
       "limits": "0 关闭 / off, 1 开启 / on",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "sock_close",
@@ -725,7 +787,7 @@
       "since_level": 5,
       "stages": ["init", "event", "render"],
       "limits": "可显示 UTF-8，允许 LF。字号为 18/24/36/48，max_w=0 不按宽度换行，结果为 3 x i32 / displayable UTF-8 with LF, width/height/lines",
-      "errors": "0 成功 / success；−2 暂时不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 暂时不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "text_prompt",
@@ -744,10 +806,8 @@
       "signature": "(ii)i",
       "permission": 4096,
       "since_level": 8,
-      "stages": [
-        "event"
-      ],
-      "limits": "仅 TEXT (kind 14) 回调，一次成功读取 / one read per TEXT event",
+      "stages": ["init", "event", "render"],
+      "limits": "一次成功读取；Level 10 可在对应事件的 render 读取 / one read per TEXT event, including the following render at Level 10",
       "errors": "0..128 字节，−1 空间不足，可重试，−2 没有数据 / bytes, short buffer, no pending text"
     },
     {
@@ -788,18 +848,16 @@
         "stop"
       ],
       "limits": "tinyrt_datetime_t, 9 × i32 LE (36 bytes), valid=0 时间未设置 / clock unset",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "time_subscribe",
       "signature": "(i)i",
       "permission": 8,
       "since_level": 3,
-      "stages": [
-        "init"
-      ],
+      "stages": ["init", "event"],
       "limits": "0 取消 / disable, 1 分钟事件 / minute events",
-      "errors": "0 成功 / success；−2 不可用 / unavailable；非法参数触发 trap / invalid arguments trap"
+      "errors": "0 成功 / success；−2 不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {
       "name": "wifi_configure",
@@ -811,7 +869,7 @@
         "event"
       ],
       "limits": "SSID 1..32 bytes. Password 0 or 8..63 bytes, or 64 ASCII hex digits. No embedded NUL. Two zero lengths clear the current session. The host keeps credentials only in session RAM. Zero-length fields ignore the pointer.",
-      "errors": "0 本会话已配置或清除 / applied to current session；−1 参数无效 / invalid；−2 忙或不可用 / busy or unavailable；越界地址或调用阶段错误触发 trap / invalid span or stage traps"
+      "errors": "0 本会话已配置或清除 / applied to current session；−1 参数无效 / invalid；−2 忙或不可用 / busy or unavailable；内存越界触发 trap；非法阶段在 Level 10 返回 −1 / invalid memory traps; invalid stage returns -1 at Level 10"
     },
     {
       "name": "wifi_status",
@@ -1038,7 +1096,7 @@
       448,
       504
     ],
-    "init_only": true,
+    "init_only_before_level": 10,
     "press": 3,
     "move": 4,
     "cancel": 5,
@@ -1089,10 +1147,11 @@
     "max_bytes": 32000,
     "stages": [
       "init",
-      "event"
+      "event",
+      "render"
     ],
     "permission": 16,
-    "results": "0 queued, 1 busy/unavailable; invalid arguments fail callback",
+    "results": "0 queued, 1 busy/unavailable; invalid arguments return -1 at Level 10; earlier levels trap",
     "scope": "current authenticated package resources; host owns playback copies",
     "max_requests_per_callback": 4
   },
@@ -1120,7 +1179,8 @@
     "max_duration_ms": 2000,
     "stages": [
       "init",
-      "event"
+      "event",
+      "render"
     ],
     "replacement": true
   },

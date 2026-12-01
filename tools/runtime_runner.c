@@ -305,14 +305,14 @@ static int32_t sim_wifi_mac(uint8_t mac[6])
     return 0;
 }
 
-static uint32_t sim_audio_bytes,sim_audio_ms;
+static uint32_t sim_audio_bytes,sim_audio_ms,sim_audio_capacity;
 static int32_t sim_queue_free(void) {
     uint32_t elapsed=now_ms_value-sim_audio_ms;
     sim_audio_ms=now_ms_value;
-    if(elapsed>=250) sim_audio_bytes=0;
+    if(elapsed>=sim_audio_capacity/32u) sim_audio_bytes=0;
     else if(sim_audio_bytes>elapsed*32) sim_audio_bytes-=elapsed*32;
     else sim_audio_bytes=0;
-    return (int32_t)(8000-sim_audio_bytes);
+    return (int32_t)(sim_audio_capacity-sim_audio_bytes);
 }
 static int32_t sim_write_audio(const void *pcm,uint32_t len) {
     (void)pcm;uint32_t room=(uint32_t)sim_queue_free();
@@ -577,6 +577,7 @@ int main(int argc, char **argv) {
         else return usage();
     }
     tinyrt_limits_t limits=tinyrt_limits_for_level(policy.min_api_level);
+    sim_audio_capacity=policy.min_api_level>=10 ? TINYRT_AUDIO_MAX_BYTES : 8000u;
     if (policy.max_memory_pages>limits.memory_pages || policy.instruction_budget>limits.instructions) return usage();
     FILE *f=fopen(argv[1],"rb");
     if (!f) { fprintf(stderr,"Cannot open Wasm file\n"); return 2; }

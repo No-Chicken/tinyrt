@@ -60,7 +60,7 @@ TINYRT_IMPORT(acc_read) int32_t acc_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(acc_send) int32_t acc_send(uint32_t type,const void *src,uint32_t length);
 /* Current authenticated resources, init/event only, reads <=4096 bytes. */
 TINYRT_IMPORT(asset_read) int32_t asset_read(uint32_t offset,void *destination,uint32_t length);
-/* AUDIO=16, init/event only, PCM16 LE mono16000Hz, 2..32000 even bytes; max4 requests. 0 queued,1 busy. */
+/* AUDIO=16, init/event and Level 10 render, PCM16 LE mono16000Hz, 2..32000 even bytes; max4 requests. 0 queued,1 busy. */
 TINYRT_IMPORT(audio_play) int32_t audio_play(uint32_t resource_offset,uint32_t byte_length,uint32_t sample_rate);
 TINYRT_IMPORT(audio_queue_free) int32_t audio_queue_free(void);
 TINYRT_IMPORT(audio_tone) int32_t audio_tone(uint32_t hz,uint32_t ms);
@@ -102,8 +102,8 @@ TINYRT_IMPORT(gfx_tex_free) int32_t gfx_tex_free(uint32_t slot);
 TINYRT_IMPORT(gfx_tex_update_rows) int32_t gfx_tex_update_rows(uint32_t slot,uint32_t y,uint32_t rows,const void *source,uint32_t length);
 TINYRT_IMPORT(gfx_tex_upload) int32_t gfx_tex_upload(uint32_t slot,uint32_t format,uint32_t w,uint32_t h,const void *source,uint32_t length,uint32_t flags);
 TINYRT_IMPORT(haptic_pattern) int32_t haptic_pattern(const uint16_t *steps,uint32_t count);
-/* HAPTIC=32, init/event only. Strength1..100%, duration1..2000ms.
- * Nonblocking; new pulse replaces old. 0 accepted,1 unavailable; invalid use traps.
+/* HAPTIC=32, init/event and Level 10 render. Strength1..100%, duration1..2000ms.
+ * Nonblocking; new pulse replaces old. 0 accepted,1 unavailable; invalid use returns -1 at Level 10 and traps in earlier levels.
  * Host stops active output when the application ends. */
 TINYRT_IMPORT(haptic_pulse) int32_t haptic_pulse(uint32_t strength,uint32_t duration_ms);
 TINYRT_IMPORT(haptic_stop) int32_t haptic_stop(void);
@@ -146,7 +146,7 @@ TINYRT_IMPORT(https_get) int32_t https_get(const char *url,uint32_t length);
 TINYRT_IMPORT(https_read) int32_t https_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(imu_config) int32_t imu_config(uint32_t rate_hz,uint32_t mask);
 TINYRT_IMPORT(imu_read) int32_t imu_read(void *dst,uint32_t length);
-/* INPUT=2, init only, lifecycle0x38/userkey0x40/motion0x80/gamepad0x100; zero legacy release. */
+/* INPUT=2, init and Level 10 event, lifecycle0x38/userkey0x40/motion0x80/gamepad0x100; zero legacy release. */
 TINYRT_IMPORT(input_events) int32_t input_events(uint32_t mask);
 TINYRT_IMPORT(kv_get) int32_t kv_get(uint32_t key,int32_t fallback);
 TINYRT_IMPORT(kv_set) int32_t kv_set(uint32_t key,int32_t value);
@@ -157,7 +157,7 @@ TINYRT_IMPORT(link_status) int32_t link_status(void);
  * NETWORK no longer restricts PCM (firmware 0.4.18 and later).
  * Open in init/event: 16000 Hz, nonempty PCM|LEVEL|FEATURES flags, default gain 24 dB.
  * 0 opened, 1 busy, -2 unavailable. Close in init/event; already closed returns 0.
- * Event-only reads return bytes from a one-second FIFO, oldest items drop on overrun.
+ * Level 10 permits init/event/render reads from a two-second FIFO. Older packages read in event. Overrun drops the oldest items.
  * Read even PCM byte counts or multiples of 32 feature bytes, each <=4096.
  * Gain in init/event: 0..42 dB rounded down to 6 dB steps; 200 ms settling.
  * MIC_LEVEL: peak in x, RMS in y (both 0..32767), flags in arg (low 16 bits). */
@@ -170,6 +170,16 @@ TINYRT_IMPORT(mic_read) int32_t mic_read(void *dst,uint32_t length);
  * 1000..3600000, idle_ms 1000..300000. Defaults 120000 and 30000. */
 TINYRT_IMPORT(net_timeout) int32_t net_timeout(uint32_t total_ms,uint32_t idle_ms);
 TINYRT_IMPORT(now_ms) uint32_t now_ms(void);
+/* Level 10: AUDIO or MIC. 16 kHz mono, one encoder and one decoder per session.
+ * Encoder uses 20/40/60 ms, bitrate 0 for auto, complexity 0..10; encode exactly
+ * one PCM16 frame. Decode returns PCM bytes; an empty packet requests PLC.
+ * Input/output must not overlap. Invalid calls return -1, unavailable returns -2. */
+TINYRT_IMPORT(opus_dec_close) int32_t opus_dec_close(void);
+TINYRT_IMPORT(opus_dec_open) int32_t opus_dec_open(void);
+TINYRT_IMPORT(opus_decode) int32_t opus_decode(const void *packet,uint32_t packet_len,void *pcm,uint32_t capacity);
+TINYRT_IMPORT(opus_enc_close) int32_t opus_enc_close(void);
+TINYRT_IMPORT(opus_enc_open) int32_t opus_enc_open(uint32_t frame_ms,uint32_t bitrate,uint32_t complexity);
+TINYRT_IMPORT(opus_encode) int32_t opus_encode(const void *pcm,uint32_t pcm_len,void *packet,uint32_t capacity);
 TINYRT_IMPORT(random_u32) uint32_t random_u32(void);
 /* 0 instruction-metered interpreter,1 deadline-guarded AOT. */
 TINYRT_IMPORT(runtime_backend) int32_t runtime_backend(void);
@@ -302,7 +312,7 @@ TINYRT_IMPORT(ws_state) int32_t ws_state(int32_t handle);
  * Accept masks 0, 0x38, 0x40 or 0x78, optionally OR 0x80 and/or 0x100. CANCEL clears touch and keys. */
 /* Export these exact signatures. Return 0 on success. Each host call is bounded;
  * only render may draw, and every drawn frame starts with draw_clear. Text is UTF-8,
- * 1..63 bytes (Level 4: 95). Storage keys 0..15 (Level 4: 0..23) contain app-scoped i32 values.
+ * 1..63 bytes (Level 4: 95; Level 10: 255). Storage keys 0..15 (Level 4: 0..23) contain app-scoped i32 values.
  * Avoid WASI, constructors and unbounded loops. S31 accelerates single precision;
  * measure double and hot loops on the device. */
 int32_t tinyrt_init(int32_t width,int32_t height);
@@ -321,7 +331,7 @@ int32_t tinyrt_stop(void);
  * Arc radius>0, 0<thickness<=radius; outer radius, 0 degrees right, clockwise,
  * 0<=start<=end<=360. 0..360 is a full circle; equal angles draw nothing.
  * Text boxes are single-line, clipped, vertically centered; font_px=18/24/36/48,
- * align=0 left, 1 center, 2 right. Text is UTF-8, 1..63 bytes (Level 4: 95).
+ * align=0 left, 1 center, 2 right. Text is UTF-8, 1..63 bytes (Level 4: 95; Level 10: 255).
  * RGB565: one image per frame (Level 4: two, 122880 total bytes), 1..256 wide, 1..240 high, inside viewport;
  * length=w*h*2, little-endian packed bytes, copied immediately; no scaling.
  * draw_skip: only as the sole render operation, including no draw_clear; keep

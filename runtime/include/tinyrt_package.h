@@ -8,7 +8,7 @@ extern "C" {
 #endif
 #define TINYRT_PACKAGE_HEADER_SIZE 256u
 #define TINYRT_PACKAGE_ABI_VERSION 1u
-#define TINYRT_HOST_API_LEVEL 9u
+#define TINYRT_HOST_API_LEVEL 10u
 #define TINYRT_PERMISSION_DRAW 1u
 #define TINYRT_PERMISSION_INPUT 2u
 #define TINYRT_PERMISSION_STORAGE 4u
@@ -28,7 +28,7 @@ typedef struct {
     uint32_t min_api_level; /* Zero-initialized policies use the Level 1 baseline. */
 } tinyrt_package_policy_t;
 #define TINYRT_FRAME_MAX_COMMANDS 144u
-#define TINYRT_TEXT_MAX_BYTES 95u
+#define TINYRT_TEXT_MAX_BYTES 255u
 #define TINYRT_FRAME_MAX_IMAGES 2u
 #define TINYRT_MAX_MEMORY_PAGES 20u
 #define TINYRT_MAX_INSTRUCTIONS 125000u
@@ -41,7 +41,7 @@ typedef struct {
 
 static inline tinyrt_limits_t tinyrt_limits_for_level(uint32_t level) {
     if (level>=4) {
-        const tinyrt_limits_t limits={TINYRT_FRAME_MAX_COMMANDS,TINYRT_TEXT_MAX_BYTES,TINYRT_FRAME_MAX_IMAGES,
+        const tinyrt_limits_t limits={TINYRT_FRAME_MAX_COMMANDS,level>=10 ? TINYRT_TEXT_MAX_BYTES : 95u,TINYRT_FRAME_MAX_IMAGES,
                                       TINYRT_MAX_MEMORY_PAGES,TINYRT_MAX_INSTRUCTIONS,TINYRT_KV_KEYS_MAX,
                                       level>=5 ? TINYRT_BLOB_MAX_BYTES : TINYRT_BLOB_LEGACY_MAX_BYTES};
         return limits;

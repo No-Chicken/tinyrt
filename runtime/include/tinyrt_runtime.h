@@ -180,6 +180,13 @@ typedef struct {
     int32_t (*text_value)(void *dst,uint32_t capacity);
     /* Station MAC; returns 0 and fills six bytes, or -2. */
     int32_t (*wifi_mac)(uint8_t mac[6]);
+    /* Level 10：每会话一个编码器和一个解码器，同步使用借用的缓冲区。 */
+    int32_t (*opus_enc_open)(uint32_t frame_ms,uint32_t bitrate,uint32_t complexity);
+    int32_t (*opus_encode)(const void *pcm,uint32_t pcm_len,void *packet,uint32_t capacity);
+    int32_t (*opus_enc_close)(void);
+    int32_t (*opus_dec_open)(void);
+    int32_t (*opus_decode)(const void *packet,uint32_t packet_len,void *pcm,uint32_t capacity);
+    int32_t (*opus_dec_close)(void);
 } tinyrt_device_api_t;
 
 typedef struct {

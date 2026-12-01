@@ -116,6 +116,8 @@ struct tinyrt_runtime {
     uint32_t clock_interval_ms, callback, input_events, audio_requests, image_count;
     bool ready, failed, stopped, skipped, aot;
     uint32_t hardware_events, mic_flags;
+    uint32_t opus_pcm_bytes;
+    bool opus_decoder;
     uint32_t last_accessory_send_ms;
     bool accessory_sent, https_active, wifi_configured, link_opened, text_pending;
     uint32_t http_handles, ws_handles, sock_handles, net_total_ms, net_idle_ms;
@@ -153,6 +155,23 @@ static int32_t fail(tinyrt_runtime_t *r, const char *why)
     wasm_runtime_set_exception(r->instance, why);
     return -1;
 }
+static bool level10(const tinyrt_runtime_t *r)
+{
+    return r->policy.min_api_level>=10;
+}
+/* Level 10 允许应用处理普通参数和阶段错误；内存越界仍由 fail 终止。 */
+static int32_t invalid_call(tinyrt_runtime_t *r,const char *why)
+{
+    return level10(r) ? -1 : fail(r,why);
+}
+static bool media_stage(const tinyrt_runtime_t *r)
+{
+    return r->callback<=1 || (level10(r) && r->callback==2);
+}
+static bool read_stage(const tinyrt_runtime_t *r)
+{
+    return r->callback==1 || (level10(r) && r->callback<=2);
+}
 static bool permission(tinyrt_runtime_t *r, uint32_t required)
 {
     if (r->policy.permissions & required) return true;
@@ -162,15 +181,15 @@ static bool permission(tinyrt_runtime_t *r, uint32_t required)
 static tinyrt_draw_command_t *command(tinyrt_runtime_t *r, uint32_t kind)
 {
     if (!permission(r, TINYRT_PERMISSION_DRAW)) return NULL;
-    if (!r->frame) { fail(r, "draw outside render"); return NULL; }
-    if (r->skipped) { fail(r, "draw after skip"); return NULL; }
+    if (!r->frame) { invalid_call(r, "draw outside render"); return NULL; }
+    if (r->skipped) { invalid_call(r, "draw after skip"); return NULL; }
     if (r->frame->count >= tinyrt_limits_for_level(r->policy.min_api_level).commands) {
-        fail(r, "frame command limit exceeded"); return NULL;
+        invalid_call(r, "frame command limit exceeded"); return NULL;
     }
     if (r->frame->count == 0 && kind != TINYRT_DRAW_CLEAR) {
-        fail(r, "frame must start with clear"); return NULL;
+        invalid_call(r, "frame must start with clear"); return NULL;
     }
-    if (r->gfx_open) { fail(r,"legacy command in open raster batch"); return NULL; }
+    if (r->gfx_open) { invalid_call(r,"legacy command in open raster batch"); return NULL; }
     if (r->frame->count == 0) { r->frame->pixel_bytes = 0; r->frame->gfx_bytes=0; r->frame->gfx_resources=NULL; r->frame->gfx_flags=0; r->frame->damage_count=0; }
     tinyrt_draw_command_t *c = &r->frame->commands[r->frame->count++];
     memset(c, 0, sizeof(*c));
@@ -189,7 +208,7 @@ static int32_t draw_rect(wasm_exec_env_t e, int32_t x, int32_t y, int32_t w, int
 {
     tinyrt_runtime_t *r = context(e);
     if (x < 0 || y < 0 || w < 0 || h < 0 || x > r->width || y > r->height
-        || w > r->width - x || h > r->height - y) return fail(r, "rectangle out of bounds");
+        || w > r->width - x || h > r->height - y) return invalid_call(r, "rectangle out of bounds");
     tinyrt_draw_command_t *c = command(r, TINYRT_DRAW_RECT);
     if (!c) return -1;
     c->x = x; c->y = y; c->w = w; c->h = h; c->rgb = rgb & 0xffffff;
@@ -199,10 +218,11 @@ static int32_t draw_text(wasm_exec_env_t e, int32_t x, int32_t y, uint32_t ptr, 
 {
     tinyrt_runtime_t *r = context(e);
     if (x < 0 || y < 0 || x >= r->width || y >= r->height || !len || len > tinyrt_limits_for_level(r->policy.min_api_level).text_bytes)
-        return fail(r, "text bounds or length invalid");
+        return invalid_call(r, "text bounds or length invalid");
     if (!wasm_runtime_validate_app_addr(r->instance, ptr, len)) return fail(r, "text memory out of bounds");
     const uint8_t *p = wasm_runtime_addr_app_to_native(r->instance, ptr);
-    if (!p || !utf8(p, len, false)) return fail(r, "text is not displayable UTF-8");
+    if (!p) return fail(r,"text memory unavailable");
+    if (!utf8(p, len, false)) return invalid_call(r, "text is not displayable UTF-8");
     tinyrt_draw_command_t *c = command(r, TINYRT_DRAW_TEXT);
     if (!c) return -1;
     c->x = x; c->y = y; c->rgb = rgb & 0xffffff;
@@ -219,7 +239,7 @@ static int32_t draw_round_rect(wasm_exec_env_t e, int32_t x, int32_t y, int32_t 
 {
     tinyrt_runtime_t *r = context(e);
     if (!rectangle(r,x,y,w,h) || radius < 0 || radius > w / 2 || radius > h / 2)
-        return fail(r, "rounded rectangle bounds or radius invalid");
+        return invalid_call(r, "rounded rectangle bounds or radius invalid");
     tinyrt_draw_command_t *c = command(r,TINYRT_DRAW_ROUND_RECT);
     if (!c) return -1;
     c->x=x; c->y=y; c->w=w; c->h=h; c->radius=radius; c->rgb=rgb & 0xffffff;
@@ -232,7 +252,7 @@ static int32_t draw_arc(wasm_exec_env_t e, int32_t x, int32_t y, int32_t radius,
     if (radius <= 0 || thickness <= 0 || thickness > radius || start < 0 || end < start || end > 360
         || (int64_t)x-radius < 0 || (int64_t)y-radius < 0
         || (int64_t)x+radius >= r->width || (int64_t)y+radius >= r->height)
-        return fail(r, "arc bounds or style invalid");
+        return invalid_call(r, "arc bounds or style invalid");
     tinyrt_draw_command_t *c = command(r,TINYRT_DRAW_ARC);
     if (!c) return -1;
     c->x=x; c->y=y; c->radius=radius; c->thickness=thickness;
@@ -257,11 +277,12 @@ static int32_t draw_text_box(wasm_exec_env_t e, int32_t x, int32_t y, int32_t w,
     if (!rectangle(r,x,y,w,h) || !len || len > tinyrt_limits_for_level(r->policy.min_api_level).text_bytes
         || (font != 18 && font != 24 && font != 36 && font != 48) ||
         align < 0 || (align & ~allowed_flags) > 2)
-        return fail(r, "text box bounds or style invalid");
+        return invalid_call(r, "text box bounds or style invalid");
     if (!wasm_runtime_validate_app_addr(r->instance,ptr,len)) return fail(r,"text memory out of bounds");
     const uint8_t *p = wasm_runtime_addr_app_to_native(r->instance,ptr);
-    if (!p || ((align & TINYRT_TEXT_WRAP) ? !wrap_text_valid(p,len) : !utf8(p,len,false)))
-        return fail(r,"text is not displayable UTF-8");
+    if (!p) return fail(r,"text memory unavailable");
+    if ((align & TINYRT_TEXT_WRAP) ? !wrap_text_valid(p,len) : !utf8(p,len,false))
+        return invalid_call(r,"text is not displayable UTF-8");
     tinyrt_draw_command_t *c = command(r,TINYRT_DRAW_TEXT_BOX);
     if (!c) return -1;
     c->x=x; c->y=y; c->w=w; c->h=h; c->font_px=font; c->align=align; c->rgb=rgb & 0xffffff;
@@ -272,9 +293,9 @@ static int32_t image_command(tinyrt_runtime_t *r,uint32_t kind,int32_t x,int32_t
                              int32_t sw,int32_t sh,uint32_t ptr,uint32_t len)
 {
     if (r->image_count>=tinyrt_limits_for_level(r->policy.min_api_level).images)
-        return fail(r,"image count limit exceeded");
+        return invalid_call(r,"image count limit exceeded");
     if (len>TINYRT_FRAME_MAX_PIXEL_BYTES || (r->image_count && r->frame->pixel_bytes>TINYRT_FRAME_MAX_PIXEL_BYTES-len))
-        return fail(r,"frame pixel byte limit exceeded");
+        return invalid_call(r,"frame pixel byte limit exceeded");
     if (!wasm_runtime_validate_app_addr(r->instance,ptr,len)) return fail(r,"pixel memory out of bounds");
     const uint8_t *p=wasm_runtime_addr_app_to_native(r->instance,ptr);
     if (!p) return fail(r,"pixel memory unavailable");
@@ -292,18 +313,18 @@ static int32_t draw_rgb565(wasm_exec_env_t e, int32_t x, int32_t y, int32_t w, i
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
-    if (!r->frame || r->skipped) return fail(r,"pixels outside drawing render");
+    if (!r->frame || r->skipped) return invalid_call(r,"pixels outside drawing render");
     /* Bound dimensions before multiplication; negative i32/large u32 bit
      * patterns must never wrap into a small copy length. */
     if (!rectangle(r,x,y,w,h) || w>256 || h>240 || len!=(uint32_t)w*(uint32_t)h*2u)
-        return fail(r,"pixel bounds or length invalid");
+        return invalid_call(r,"pixel bounds or length invalid");
     return image_command(r,TINYRT_DRAW_RGB565,x,y,w,h,0,0,ptr,len);
 }
 static int32_t draw_skip(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
-    if (!r->frame || r->frame->count || r->skipped) return fail(r,"skip must be the only render operation");
+    if (!r->frame || r->frame->count || r->skipped) return invalid_call(r,"skip must be the only render operation");
     r->skipped=true;return 0;
 }
 static int32_t draw_rgb565_scaled(wasm_exec_env_t e,int32_t x,int32_t y,int32_t w,int32_t h,
@@ -311,32 +332,36 @@ static int32_t draw_rgb565_scaled(wasm_exec_env_t e,int32_t x,int32_t y,int32_t 
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
-    if (!r->frame || r->skipped) return fail(r,"pixels outside drawing render");
+    if (!r->frame || r->skipped) return invalid_call(r,"pixels outside drawing render");
     if (!rectangle(r,x,y,w,h) || sw<1 || sw>256 || sh<1 || sh>240 ||
-        len!=(uint32_t)sw*(uint32_t)sh*2u) return fail(r,"scaled pixel bounds or length invalid");
+        len!=(uint32_t)sw*(uint32_t)sh*2u) return invalid_call(r,"scaled pixel bounds or length invalid");
     return image_command(r,TINYRT_DRAW_RGB565_SCALED,x,y,w,h,sw,sh,ptr,len);
 }
 static int32_t asset_read(wasm_exec_env_t e,uint32_t offset,uint32_t ptr,uint32_t len)
 {
     tinyrt_runtime_t *r=context(e);
-    if (r->callback>1 || len>4096 || !r->host.asset_read) return fail(r,"resource read callback or length invalid");
+    if (r->callback>1 || len>4096 || !r->host.asset_read) return invalid_call(r,"resource read callback or length invalid");
     if (!wasm_runtime_validate_app_addr(r->instance,ptr,len)) return fail(r,"resource destination out of bounds");
     void *p=wasm_runtime_addr_app_to_native(r->instance,ptr);
-    if (!p || r->host.asset_read(r->host.ctx,offset,p,len)!=TINYRT_OK) return fail(r,"resource read out of bounds or failed");
+    if (!p) return fail(r,"resource destination out of bounds");
+    tinyrt_status_t result=r->host.asset_read(r->host.ctx,offset,p,len);
+    if (result==TINYRT_INVALID_ARGUMENT) return invalid_call(r,"resource read out of bounds or failed");
+    if (result!=TINYRT_OK) return fail(r,"resource read out of bounds or failed");
     return (int32_t)len;
 }
 static int32_t audio_play(wasm_exec_env_t e,uint32_t offset,uint32_t length,uint32_t rate)
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_AUDIO)) return -1;
-    if (r->callback>1 || !length || (length&1u) || length>TINYRT_AUDIO_MAX_BYTES ||
+    if (!media_stage(r) || !length || (length&1u) || length>TINYRT_AUDIO_MAX_BYTES ||
         rate!=TINYRT_AUDIO_SAMPLE_RATE || offset>UINT32_MAX-length)
-        return fail(r,"audio callback, range or format invalid");
+        return invalid_call(r,"audio callback, range or format invalid");
     if (r->audio_requests>=4) return 1;
     ++r->audio_requests;
     if (!r->host.audio_play) return 1;
     tinyrt_status_t result=r->host.audio_play(r->host.ctx,offset,length,rate);
     if (result==TINYRT_BUSY) return 1;
+    if (result==TINYRT_INVALID_ARGUMENT) return invalid_call(r,"audio resource range or host failed");
     if (result!=TINYRT_OK) return fail(r,"audio resource range or host failed");
     return 0;
 }
@@ -344,9 +369,9 @@ static int32_t haptic_pulse(wasm_exec_env_t e,uint32_t strength,uint32_t duratio
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_HAPTIC)) return -1;
-    if (r->callback>1 || !strength || strength>100 || !duration_ms ||
+    if (!media_stage(r) || !strength || strength>100 || !duration_ms ||
         duration_ms>TINYRT_HAPTIC_MAX_DURATION_MS)
-        return fail(r,"haptic callback, strength or duration invalid");
+        return invalid_call(r,"haptic callback, strength or duration invalid");
     if (!r->host.haptic_pulse) return 1;
     tinyrt_status_t result=r->host.haptic_pulse(r->host.ctx,strength,duration_ms);
     if (result==TINYRT_BUSY) return 1;
@@ -356,7 +381,7 @@ static int32_t haptic_stop(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_HAPTIC)) return -1;
-    if (r->callback>1) return fail(r,"haptic stop callback invalid");
+    if (!media_stage(r)) return invalid_call(r,"haptic stop callback invalid");
     if (!r->host.haptic_stop) return 1;
     tinyrt_status_t result=r->host.haptic_stop(r->host.ctx);
     if (result==TINYRT_BUSY) return 1;
@@ -366,7 +391,7 @@ static int32_t clock_interval(wasm_exec_env_t e, int32_t ms)
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_CLOCK)) return -1;
-    if (r->callback>1 || ms<1 || ms>1000) return fail(r,"clock interval or callback invalid");
+    if (r->callback>1 || ms<1 || ms>1000) return invalid_call(r,"clock interval or callback invalid");
     r->clock_interval_ms=(uint32_t)ms;return 0;
 }
 static uint32_t kv_capacity(const tinyrt_runtime_t *r)
@@ -378,7 +403,7 @@ static int32_t kv_get(wasm_exec_env_t e, uint32_t key, int32_t fallback)
 {
     tinyrt_runtime_t *r = context(e);
     if (!permission(r, TINYRT_PERMISSION_STORAGE)) return -1;
-    if (key >= kv_capacity(r) || !r->host.kv_get) return fail(r, "key or storage callback invalid");
+    if (key >= kv_capacity(r) || !r->host.kv_get) return invalid_call(r, "key or storage callback invalid");
     return r->host.kv_get(r->host.ctx, key, fallback);
 }
 static int32_t input_events(wasm_exec_env_t e, uint32_t mask)
@@ -387,15 +412,15 @@ static int32_t input_events(wasm_exec_env_t e, uint32_t mask)
     if (!permission(r,TINYRT_PERMISSION_INPUT)) return -1;
     /* MOTION=0x80 与 GAMEPAD=0x100 可以叠加在任何触摸/按键组合上。 */
     uint32_t pointer_mask = mask & ~(128u | 256u);
-    if (r->callback != 0 || (pointer_mask != 0 && pointer_mask != 56 && pointer_mask != 64 && pointer_mask != 120))
-        return fail(r,"input subscription or callback invalid");
+    if (r->callback > (level10(r) ? 1u : 0u) || (pointer_mask != 0 && pointer_mask != 56 && pointer_mask != 64 && pointer_mask != 120))
+        return invalid_call(r,"input subscription or callback invalid");
     r->input_events=mask;return 0;
 }
 static int32_t kv_set(wasm_exec_env_t e, uint32_t key, int32_t value)
 {
     tinyrt_runtime_t *r = context(e);
     if (!permission(r, TINYRT_PERMISSION_STORAGE)) return -1;
-    if (key >= kv_capacity(r) || !r->host.kv_set) return fail(r, "key or storage callback invalid");
+    if (key >= kv_capacity(r) || !r->host.kv_set) return invalid_call(r, "key or storage callback invalid");
     if (r->host.kv_set(r->host.ctx, key, value) != TINYRT_OK) return fail(r, "storage callback failed");
     return 0;
 }
@@ -489,7 +514,7 @@ static int32_t https_cancel(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
-    if(r->callback>1) return fail(r,"invalid HTTPS cancel phase");
+    if(r->callback>1) return invalid_call(r,"invalid HTTPS cancel phase");
     release_https(r);
     return 0;
 }
@@ -508,7 +533,7 @@ static int32_t wifi_configure(wasm_exec_env_t e,uint32_t ssid_ptr,uint32_t ssid_
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_WIFI_CONFIG)) return -1;
-    if(r->callback>1) return fail(r,"invalid Wi-Fi configuration phase");
+    if(r->callback>1) return invalid_call(r,"invalid Wi-Fi configuration phase");
     if(ssid_len>32 || (!ssid_len && password_len) || password_len>64 ||
        (password_len && password_len<8)) return -1;
 
@@ -543,7 +568,7 @@ static int32_t https_get(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
-    if(r->callback>1) return fail(r,"invalid HTTPS request phase");
+    if(r->callback>1) return invalid_call(r,"invalid HTTPS request phase");
     if(!length || length>TINYRT_HTTPS_URL_MAX_BYTES) return -1;
     const char *url=guest_span(r,ptr,length);
     if(!url || !valid_https_url(url,length)) return -1;
@@ -559,7 +584,7 @@ static int32_t https_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_NETWORK)) return -1;
     if(r->callback>2 || !capacity || capacity>TINYRT_HTTPS_BODY_MAX_BYTES)
-        return fail(r,"invalid HTTPS read phase or capacity");
+        return invalid_call(r,"invalid HTTPS read phase or capacity");
     if(!r->https_active) return -1;
     void *dst=guest_span(r,ptr,capacity);
     if(!dst) return -1;
@@ -835,7 +860,7 @@ static int32_t mic_open(wasm_exec_env_t e,uint32_t rate,uint32_t flags)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
-    if(r->callback>1 || rate!=16000 || !flags || (flags&~7u)) return fail(r,"invalid microphone open");
+    if(r->callback>1 || rate!=16000 || !flags || (flags&~7u)) return invalid_call(r,"invalid microphone open");
     if(r->mic_flags) return 1;
     const tinyrt_device_api_t *d=r->host.device;
     if(!d || !d->mic_open || !d->mic_close) return -2;
@@ -858,8 +883,78 @@ static int32_t release_mic(tinyrt_runtime_t *r)
     return result;
 }
 
+static int32_t close_encoder(tinyrt_runtime_t *r)
+{
+    if(!r->opus_pcm_bytes) return 0;
+    int32_t rc=r->host.device->opus_enc_close();
+    if(!rc) r->opus_pcm_bytes=0;
+    return rc;
+}
+static int32_t close_decoder(tinyrt_runtime_t *r)
+{
+    if(!r->opus_decoder) return 0;
+    int32_t rc=r->host.device->opus_dec_close();
+    if(!rc) r->opus_decoder=false;
+    return rc;
+}
+static int32_t opus_enc_open(wasm_exec_env_t e,uint32_t frame_ms,uint32_t bitrate,uint32_t complexity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_AUDIO|TINYRT_PERMISSION_MIC)) return -1;
+    if(r->callback>2 || (frame_ms!=20 && frame_ms!=40 && frame_ms!=60) || complexity>10) return -1;
+    if(r->opus_pcm_bytes) return 1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!d || !d->opus_enc_open || !d->opus_encode || !d->opus_enc_close) return -2;
+    int32_t rc=d->opus_enc_open(frame_ms,bitrate,complexity);
+    if(!rc) r->opus_pcm_bytes=32u*frame_ms;
+    return rc;
+}
+static int32_t opus_dec_open(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_AUDIO|TINYRT_PERMISSION_MIC) || r->callback>2) return -1;
+    if(r->opus_decoder) return 1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!d || !d->opus_dec_open || !d->opus_decode || !d->opus_dec_close) return -2;
+    int32_t rc=d->opus_dec_open();
+    if(!rc) r->opus_decoder=true;
+    return rc;
+}
+static int32_t opus_process(tinyrt_runtime_t *r,bool encode,uint32_t src,uint32_t len,uint32_t dst,uint32_t cap)
+{
+    if(!permission(r,TINYRT_PERMISSION_AUDIO|TINYRT_PERMISSION_MIC) || r->callback>2) return -1;
+    if(encode ? !r->opus_pcm_bytes : !r->opus_decoder) return -2;
+    if(!cap || (encode ? len!=r->opus_pcm_bytes : (cap&1u)!=0)) return -1;
+    const void *input=len ? guest_span(r,src,len) : NULL;
+    void *output=guest_span(r,dst,cap);
+    if(!output || (len && !input)) return -1;
+    if(len && (src<=dst ? dst-src<len : src-dst<cap)) return -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    int32_t rc=encode ? d->opus_encode(input,len,output,cap) : d->opus_decode(input,len,output,cap);
+    return rc>=0 && (uint32_t)rc>cap ? -1 : rc;
+}
+static int32_t opus_encode(wasm_exec_env_t e,uint32_t src,uint32_t len,uint32_t dst,uint32_t cap)
+{
+    return opus_process(context(e),true,src,len,dst,cap);
+}
+static int32_t opus_decode(wasm_exec_env_t e,uint32_t src,uint32_t len,uint32_t dst,uint32_t cap)
+{
+    return opus_process(context(e),false,src,len,dst,cap);
+}
+static int32_t opus_enc_close(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    return permission(r,TINYRT_PERMISSION_AUDIO|TINYRT_PERMISSION_MIC) ? close_encoder(r) : -1;
+}
+static int32_t opus_dec_close(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    return permission(r,TINYRT_PERMISSION_AUDIO|TINYRT_PERMISSION_MIC) ? close_decoder(r) : -1;
+}
 static void release_devices(tinyrt_runtime_t *r)
 {
+    close_encoder(r);
+    close_decoder(r);
     if(r->link_opened) {
         r->host.device->link_close();
         r->link_opened=false;
@@ -877,7 +972,7 @@ static int32_t mic_close(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
-    if(r->callback>1) return fail(r,"invalid microphone close phase");
+    if(r->callback>1) return invalid_call(r,"invalid microphone close phase");
     return release_mic(r);
 }
 
@@ -885,7 +980,7 @@ static int32_t mic_gain(wasm_exec_env_t e,int32_t db)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
-    if(r->callback>1 || db<0 || db>42) return fail(r,"invalid microphone gain");
+    if(r->callback>1 || db<0 || db>42) return invalid_call(r,"invalid microphone gain");
     if(!r->mic_flags || !r->host.device->mic_gain) return -2;
     return r->host.device->mic_gain(db-db%6);
 }
@@ -895,8 +990,8 @@ static int32_t mic_copy(wasm_exec_env_t e,uint32_t ptr,uint32_t size,uint32_t mo
     tinyrt_runtime_t *r=context(e);
     const uint32_t stride=mode==TINYRT_MIC_PCM?2u:(uint32_t)sizeof(tinyrt_mic_frame_t);
     if(!permission(r,TINYRT_PERMISSION_MIC)) return -1;
-    if(r->callback!=1 || !(r->mic_flags&mode) || size>4096 || size%stride)
-        return fail(r,"invalid microphone read");
+    if(!read_stage(r) || !(r->mic_flags&mode) || size>4096 || size%stride)
+        return invalid_call(r,"invalid microphone read");
     void *dst=size?guest_span(r,ptr,size):NULL;
     if(size && !dst) return -1;
     const tinyrt_device_api_t *d=r->host.device;
@@ -923,8 +1018,9 @@ static int32_t audio_write(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_AUDIO)) return -1;
-    if(r->callback>1 || !length || (length&1u)) return fail(r,"invalid PCM callback or length");
-    uint32_t chunk=length>8000?8000:length;
+    if(!media_stage(r) || !length || (length&1u)) return invalid_call(r,"invalid PCM callback or length");
+    uint32_t limit=level10(r) ? TINYRT_AUDIO_MAX_BYTES : 8000u;
+    uint32_t chunk=length>limit ? limit : length;
     const void *pcm=guest_span(r,ptr,chunk);
     if(!pcm) return -1;
     return r->host.device && r->host.device->audio_write?r->host.device->audio_write(pcm,chunk):-2;
@@ -933,7 +1029,7 @@ static int32_t audio_tone(wasm_exec_env_t e,uint32_t freq,uint32_t ms)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_AUDIO)) return -1;
-    if(r->callback>1 || freq<20 || freq>=8000 || !ms || ms>1000) return fail(r,"invalid tone");
+    if(!media_stage(r) || freq<20 || freq>=8000 || !ms || ms>1000) return invalid_call(r,"invalid tone");
     return r->host.device && r->host.device->audio_tone?r->host.device->audio_tone(freq,ms):-2;
 }
 static int32_t haptic_pattern(wasm_exec_env_t e,uint32_t ptr,uint32_t count)
@@ -941,14 +1037,14 @@ static int32_t haptic_pattern(wasm_exec_env_t e,uint32_t ptr,uint32_t count)
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_HAPTIC)) return -1;
     uint16_t steps[32];
-    if(r->callback>1 || !count || count>32) return fail(r,"invalid haptic pattern");
+    if(!media_stage(r) || !count || count>32) return invalid_call(r,"invalid haptic pattern");
     const void *src=guest_span(r,ptr,count*sizeof(steps[0]));
     if(!src) return -1;
     memcpy(steps,src,count*sizeof(steps[0]));
     uint32_t total=0;
     for(uint32_t i=0;i<count;i++) {
         total+=steps[i];
-        if(!steps[i] || steps[i]>2000 || total>10000) return fail(r,"invalid pattern duration");
+        if(!steps[i] || steps[i]>2000 || total>10000) return invalid_call(r,"invalid pattern duration");
     }
     return r->host.device && r->host.device->haptic_pattern?r->host.device->haptic_pattern(steps,count):-2;
 }
@@ -956,7 +1052,7 @@ static int32_t acc_send(wasm_exec_env_t e,uint32_t type,uint32_t ptr,uint32_t si
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_ACCESSORY)) return -1;
-    if(r->callback>1 || type<0x70 || type>0x7f || size>58) return fail(r,"invalid accessory frame");
+    if(r->callback>1 || type<0x70 || type>0x7f || size>58) return invalid_call(r,"invalid accessory frame");
     const void *src=size?guest_span(r,ptr,size):NULL;
     if(size && !src) return -1;
     if (!r->host.device || !r->host.device->acc_send || !r->host.now_ms) return -2;
@@ -973,7 +1069,7 @@ static int32_t acc_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_ACCESSORY)) return -1;
-    if(r->callback!=1) return fail(r,"accessory read outside event");
+    if(!read_stage(r)) return invalid_call(r,"accessory read outside event");
     uint32_t size=capacity>58?58:capacity;
     void *dst=size?guest_span(r,ptr,size):NULL;
     if(size && !dst) return -1;
@@ -983,7 +1079,7 @@ static int32_t link_open(wasm_exec_env_t e,uint32_t flags)
 {
     tinyrt_runtime_t *r=context(e);
     if(!(r->policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT) || flags!=1) return -1;
-    if(r->callback>1) return fail(r,"invalid link open phase");
+    if(r->callback>1) return invalid_call(r,"invalid link open phase");
     const tinyrt_device_api_t *d=r->host.device;
     if(!d || !d->link_open || !d->link_close) return -2;
     /* The host can close asynchronously after the advertising timeout. */
@@ -995,7 +1091,7 @@ static int32_t link_close(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
-    if(r->callback>1) return fail(r,"invalid link close phase");
+    if(r->callback>1) return invalid_call(r,"invalid link close phase");
     if(!r->link_opened) return 0;
     int32_t rc=r->host.device->link_close();
     if(!rc) r->link_opened=false;
@@ -1005,7 +1101,7 @@ static int32_t link_status(wasm_exec_env_t e)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
-    if(r->callback>1) return fail(r,"invalid link status phase");
+    if(!level10(r) && r->callback>1) return fail(r,"invalid link status phase");
     const tinyrt_device_api_t *d=r->host.device;
     return r->link_opened && d->link_status ? d->link_status() : 0;
 }
@@ -1013,7 +1109,7 @@ static int32_t text_prompt(wasm_exec_env_t e,uint32_t field,uint32_t flags,uint3
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
-    if(r->callback>1) return fail(r,"invalid text prompt phase");
+    if(r->callback>1) return invalid_call(r,"invalid text prompt phase");
     if(field>3 || flags>1 || max>128 || len>32) return -1;
     const uint8_t *label=len ? guest_span(r,ptr,len) : NULL;
     if(len && (!label || !utf8(label,len,false))) return -1;
@@ -1024,7 +1120,7 @@ static int32_t text_read(wasm_exec_env_t e,uint32_t ptr,uint32_t capacity)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_REMOTE_INPUT)) return -1;
-    if(r->callback!=1 || !r->text_pending || !r->host.device || !r->host.device->text_read) return -2;
+    if(!read_stage(r) || !r->text_pending || !r->host.device || !r->host.device->text_read) return -2;
     uint32_t size=capacity>128 ? 128 : capacity;
     void *dst=size ? guest_span(r,ptr,size) : NULL;
     if(size && !dst) return -1;
@@ -1055,7 +1151,7 @@ static int32_t device_read(tinyrt_runtime_t *r,uint32_t ptr,uint32_t length,
 {
     int32_t values[9]={0};
     uint32_t bytes=count*sizeof(values[0]);
-    if(length<bytes) return fail(r,"device result buffer too small");
+    if(length<bytes) return invalid_call(r,"device result buffer too small");
     if(!wasm_runtime_validate_app_addr(r->instance,ptr,bytes)) return fail(r,"device result out of bounds");
     void *dst=wasm_runtime_addr_app_to_native(r->instance,ptr);
     if(!dst) return fail(r,"invalid destination");
@@ -1067,7 +1163,7 @@ static int32_t imu_config(wasm_exec_env_t e,uint32_t rate,uint32_t mask)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_SENSOR)) return -1;
-    if(r->callback!=0 || (rate!=15 && rate!=30 && rate!=60 && rate!=120) || (mask&~7u)) return fail(r,"invalid IMU configuration");
+    if(r->callback>(level10(r) ? 1u : 0u) || (rate!=15 && rate!=30 && rate!=60 && rate!=120) || (mask&~7u)) return invalid_call(r,"invalid IMU configuration");
     if(!r->host.device || !r->host.device->imu_config) return -2;
     int32_t result=r->host.device->imu_config(rate,mask);
     if(!result) {
@@ -1094,7 +1190,7 @@ static int32_t time_subscribe(wasm_exec_env_t e,uint32_t flags)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_CLOCK)) return -1;
-    if(r->callback!=0 || flags>1) return fail(r,"invalid time subscription");
+    if(r->callback>(level10(r) ? 1u : 0u) || flags>1) return invalid_call(r,"invalid time subscription");
     if(!r->host.device || !r->host.device->time_local) return -2;
     r->hardware_events=(r->hardware_events&~(1u<<12))|(flags<<12);
     return 0;
@@ -1109,14 +1205,17 @@ static int32_t display_brightness(wasm_exec_env_t e,int32_t percent)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_SYSTEM)) return -1;
-    if(percent<10 || percent>100) return fail(r,"brightness outside 10..100");
+    if(percent<10 || percent>100) {
+        if(!level10(r)) return fail(r,"brightness outside 10..100");
+        percent=percent<10 ? 10 : 100;
+    }
     return r->host.device && r->host.device->display_brightness?r->host.device->display_brightness(percent):-2;
 }
 static int32_t screen_keep_on(wasm_exec_env_t e,int32_t on)
 {
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_SYSTEM)) return -1;
-    if(on!=0 && on!=1) return fail(r,"invalid keep-on flag");
+    if(on!=0 && on!=1) return invalid_call(r,"invalid keep-on flag");
     return r->host.device && r->host.device->screen_keep_on?r->host.device->screen_keep_on(on):-2;
 }
 static int32_t debug_log(wasm_exec_env_t e,uint32_t ptr,uint32_t length)
@@ -1192,14 +1291,14 @@ static int32_t text_measure(wasm_exec_env_t e,uint32_t ptr,uint32_t len,uint32_t
     if(!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
     if(r->callback>2 || len>tinyrt_limits_for_level(r->policy.min_api_level).text_bytes ||
        (font_px!=18 && font_px!=24 && font_px!=36 && font_px!=48) || max_w>INT32_MAX)
-        return fail(r,"invalid text measurement arguments");
+        return invalid_call(r,"invalid text measurement arguments");
     if(!wasm_runtime_validate_app_addr(r->instance,ptr,len) ||
        !wasm_runtime_validate_app_addr(r->instance,out,3u*sizeof(int32_t)))
         return fail(r,"text measurement out of bounds");
     const uint8_t *src=wasm_runtime_addr_app_to_native(r->instance,ptr);
     void *dst=wasm_runtime_addr_app_to_native(r->instance,out);
-    if(!src || !dst || !wrap_text_valid(src,len))
-        return fail(r,"invalid UTF-8 or text measurement address");
+    if(!src || !dst) return fail(r,"text measurement address invalid");
+    if(!wrap_text_valid(src,len)) return invalid_call(r,"invalid UTF-8 for text measurement");
     if(!r->host.device || !r->host.device->text_measure) return -2;
     char text[TINYRT_TEXT_MAX_BYTES+1u];
     memcpy(text,src,len);
@@ -1272,6 +1371,12 @@ static NativeSymbol natives[] = {
     { "mic_read", (void *)mic_read, "(ii)i", NULL },
     { "net_timeout", (void *)net_timeout, "(ii)i", NULL },
     { "now_ms", (void *)now_ms, "()i", NULL },
+    { "opus_dec_close", (void *)opus_dec_close, "()i", NULL },
+    { "opus_dec_open", (void *)opus_dec_open, "()i", NULL },
+    { "opus_decode", (void *)opus_decode, "(iiii)i", NULL },
+    { "opus_enc_close", (void *)opus_enc_close, "()i", NULL },
+    { "opus_enc_open", (void *)opus_enc_open, "(iii)i", NULL },
+    { "opus_encode", (void *)opus_encode, "(iiii)i", NULL },
     { "random_u32", (void *)random_u32, "()i", NULL },
     { "runtime_backend", (void *)runtime_backend, "()i", NULL },
     { "screen_keep_on", (void *)screen_keep_on, "(i)i", NULL },
@@ -1298,9 +1403,9 @@ static NativeSymbol natives[] = {
     { "ws_send", (void *)ws_send, "(iiii)i", NULL },
     { "ws_state", (void *)ws_state, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
+static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 4, 0, 3, 4, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 80, 80, 80, 80, 80, 80, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
+static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 10, 10, 10, 10, 10, 10, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -1744,7 +1849,7 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
     uint32_t argv[] = { (uint32_t)kind, (uint32_t)x, (uint32_t)y, (uint32_t)arg };
     r->text_pending=kind==14;
     tinyrt_status_t result=invoke(r,1,4,argv);
-    r->text_pending=false;
+    if(!level10(r)) r->text_pending=false;
     return result;
 }
 tinyrt_status_t tinyrt_runtime_stop(tinyrt_runtime_t *r)
@@ -1774,6 +1879,7 @@ tinyrt_status_t tinyrt_runtime_render(tinyrt_runtime_t *r, tinyrt_frame_t *out)
     r->frame = out;
     uint32_t argv[1] = { 0 };
     tinyrt_status_t status = invoke(r, 2, 0, argv);
+    r->text_pending=false;
     r->frame = NULL;
     if (r->gfx_rejected || r->gfx_open) { if(out->count && out->commands[0].kind==TINYRT_DRAW_RASTER)tinyrt_frame_release(out); out->count=0;return TINYRT_INVALID_ARGUMENT; }
     if (status == TINYRT_OK && !out->count && !r->skipped) {

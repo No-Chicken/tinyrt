@@ -59,7 +59,8 @@ static int32_t gfx_submit(wasm_exec_env_t e, uint32_t ptr, uint32_t len) {
   if (!src)
     return gfx_error(r, "gfx records memory invalid");
   uint32_t count = 0, index = 0;
-  int code = tinyrt_gfx_validate(src, len, r->gfx, &count, &index);
+  int code = tinyrt_gfx_validate_level(src, len, r->gfx, &count, &index,
+                                       r->policy.min_api_level);
   if (code || count > TINYRT_GFX_MAX_RECORDS - r->gfx_record_count) {
     snprintf(r->error, sizeof(r->error), "gfx record %u rejected (%d)",
              r->gfx_record_count + index, code);

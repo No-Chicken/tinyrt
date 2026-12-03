@@ -1,5 +1,10 @@
 # TinyRT core 更新记录
 
+## 0.4.7 — API Level 11
+
+- 包内字库 schema 2：最多 16 个字号，字号 12–96，字体编号 0–15，每个字号只存自己用到的字。应用加字体或字号不需要改固件。
+- Level 11 的 `draw_text_box`、`text_measure` 与图形 TEXT 记录接受 `TR_FONT(family, px)`；直接写 18/24/36/48 含义不变。三处字号检查统一为 `tinyrt_font_valid`。
+
 ## 0.4.6 — API Level 10
 
 - AUDIO 或 MIC 权限可使用 Opus 16 kHz 单声道编解码。桌面预览无编解码器时返回 −2。

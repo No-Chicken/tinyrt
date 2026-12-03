@@ -33,7 +33,9 @@ typedef struct {
 #define TINYRT_API_LEVEL_REMOTE_INPUT 8
 #define TINYRT_API_LEVEL_NETWORK_IO 9
 #define TINYRT_API_LEVEL_TEXT_FOCUS 9
-#define TINYRT_API_LEVEL TINYRT_API_LEVEL_NETWORK_IO
+#define TINYRT_API_LEVEL_VOICE 10
+#define TINYRT_API_LEVEL_FONTS 11
+#define TINYRT_API_LEVEL TINYRT_API_LEVEL_FONTS
 /* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo or 1 BLE. LINK: x=link_status. */
 #define TINYRT_EV_TEXT 14
 #define TINYRT_EV_LINK 15
@@ -84,6 +86,11 @@ TINYRT_IMPORT(draw_round_rect) int32_t draw_round_rect(int32_t x,int32_t y,int32
 TINYRT_IMPORT(draw_skip) int32_t draw_skip(void);
 TINYRT_IMPORT(draw_text) int32_t draw_text(int32_t x,int32_t y,const char *text,uint32_t length,uint32_t rgb);
 #define TINYRT_TEXT_WRAP 0x10u
+/* Level 11 font selector for draw_text_box/text_measure/TEXT records:
+ * TR_FONT(family, px), family 0..15, px 12..96. A bare 18 equals TR_FONT(0,18).
+ * The host draws the packaged face with exactly this family and size; when the
+ * package lacks it, text falls back to the nearest system size. */
+#define TR_FONT(family, px) ((int32_t)((((uint32_t)(family) & 0xffu) << 8) | ((uint32_t)(px) & 0xffu)))
 /* Level 5 可将 TINYRT_TEXT_WRAP 与原 align 值按位或。 */
 TINYRT_IMPORT(draw_text_box) int32_t draw_text_box(int32_t x,int32_t y,int32_t w,int32_t h,const char *text,uint32_t length,uint32_t rgb,int32_t font_px,int32_t align);
 /* Init only, RGB565<=128KiB, integer scale1/2. */
@@ -330,7 +337,8 @@ int32_t tinyrt_stop(void);
  * Positive rectangle sizes, radius 0..min(w,h)/2; all bounds in the viewport.
  * Arc radius>0, 0<thickness<=radius; outer radius, 0 degrees right, clockwise,
  * 0<=start<=end<=360. 0..360 is a full circle; equal angles draw nothing.
- * Text boxes are single-line, clipped, vertically centered; font_px=18/24/36/48,
+ * Text boxes are single-line, clipped, vertically centered; font_px=18/24/36/48
+ * (Level 11: TR_FONT(family, 12..96)),
  * align=0 left, 1 center, 2 right. Text is UTF-8, 1..63 bytes (Level 4: 95; Level 10: 255).
  * RGB565: one image per frame (Level 4: two, 122880 total bytes), 1..256 wide, 1..240 high, inside viewport;
  * length=w*h*2, little-endian packed bytes, copied immediately; no scaling.

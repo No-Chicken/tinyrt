@@ -135,12 +135,15 @@ python tools/package.py pack --wasm app.wasm --assets resources.bin --output app
 
 字库只供宿主绘制和测量。它不属于应用资源，`asset_read` 的偏移相对于原 resources section。字库计入整包长度和 payload SHA-256，最大 512 KiB，使用该区段时包头最低 Level 为 5。
 
-整数使用小端编码。32 字节头依次为 `magic[8]="TRFNT001"`、`schema:u16=1`、`bpp:u16=4`、`header_size:u32=32`、`face_count:u32`、`face_table_offset:u32=32`、两个置零的 `u32`。字号表含 1..4 项，每项 32 字节，按 18、24、36、48 像素中的已选字号严格递增。
+整数使用小端编码。32 字节头依次为 `magic[8]="TRFNT001"`、`schema:u16`、`bpp:u16=4`、`header_size:u32=32`、`face_count:u32`、`face_table_offset:u32=32`、两个置零的 `u32`。字号表每项 32 字节，每个字号有自己的码点表，可只收该字号用到的字。
+
+- schema 1：1..4 项，字号取自 18、24、36、48，`family` 为 0，按字号严格递增。
+- schema 2（包头最低 Level 11）：1..16 项，字号 12..96，`family` 0..15，按 `(family, px)` 严格递增。宿主按应用请求的字体编号和字号精确匹配字形，找不到时回退到最接近的系统字号。默认字体（family 0）的 28 号用于大厅和确认页显示应用名称，宿主直接绘制，不缩放。
 
 | 偏移 | 字段 |
 | --- | --- |
 | 0 | `px:u16`、`line_height:u16`（正数） |
-| 4 | `base_line:i16`、保留 `u16=0` |
+| 4 | `base_line:i16`、`family:u16`（schema 1 为 0） |
 | 8 | `glyph_count:u32`，1..8000 |
 | 12 | `unicode_offset:u32`，指向递增码点数组 `u32[glyph_count]` |
 | 16 | `glyph_offset:u32`，指向字形描述数组 |

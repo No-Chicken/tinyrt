@@ -45,7 +45,8 @@ GRID index zero always skips drawing. Each occupied cell fills the upper-left
 `(cell_w-gap)*(cell_h-gap)` pixels. CIRCLE=1 includes cells whose centers lie in
 an inscribed circle in physical cell geometry. TILEMAP uses a row-major atlas;
 its byte IDs must all reference complete tiles. Scrolling moves the bounded map,
-without wraparound. Text uses 18/24/36/48 pixel host fonts, single-line clipping
+without wraparound. Text uses 18/24/36/48 pixel host fonts (Level 11: `TR_FONT(family,
+px)` with family 0..15 and px 12..96, drawn from the package face), single-line clipping
 and vertical centering; align 0/1/2 is left/center/right. The renderer delegates
 font pixels to the host callback rather than embedding a platform font.
 

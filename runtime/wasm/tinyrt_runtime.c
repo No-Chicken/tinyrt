@@ -275,7 +275,7 @@ static int32_t draw_text_box(wasm_exec_env_t e, int32_t x, int32_t y, int32_t w,
     tinyrt_runtime_t *r = context(e);
     int32_t allowed_flags = r->policy.min_api_level >= 5 ? TINYRT_TEXT_WRAP : 0;
     if (!rectangle(r,x,y,w,h) || !len || len > tinyrt_limits_for_level(r->policy.min_api_level).text_bytes
-        || (font != 18 && font != 24 && font != 36 && font != 48) ||
+        || font < 0 || !tinyrt_font_valid(r->policy.min_api_level, (uint32_t)font) ||
         align < 0 || (align & ~allowed_flags) > 2)
         return invalid_call(r, "text box bounds or style invalid");
     if (!wasm_runtime_validate_app_addr(r->instance,ptr,len)) return fail(r,"text memory out of bounds");
@@ -1290,7 +1290,7 @@ static int32_t text_measure(wasm_exec_env_t e,uint32_t ptr,uint32_t len,uint32_t
     tinyrt_runtime_t *r=context(e);
     if(!permission(r,TINYRT_PERMISSION_DRAW)) return -1;
     if(r->callback>2 || len>tinyrt_limits_for_level(r->policy.min_api_level).text_bytes ||
-       (font_px!=18 && font_px!=24 && font_px!=36 && font_px!=48) || max_w>INT32_MAX)
+       !tinyrt_font_valid(r->policy.min_api_level,font_px) || max_w>INT32_MAX)
         return invalid_call(r,"invalid text measurement arguments");
     if(!wasm_runtime_validate_app_addr(r->instance,ptr,len) ||
        !wasm_runtime_validate_app_addr(r->instance,out,3u*sizeof(int32_t)))

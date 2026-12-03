@@ -65,6 +65,8 @@ int tinyrt_gfx_palette_upload(tinyrt_gfx_resources_t **,uint32_t,uint32_t,uint32
 int tinyrt_gfx_texture_free(tinyrt_gfx_resources_t **,uint32_t);
 /* Returns 0, -1 invalid, -2 unsupported. error_record is zero based. */
 int tinyrt_gfx_validate(const void *,uint32_t,const tinyrt_gfx_resources_t *,uint32_t *,uint32_t *);
+/* Same as tinyrt_gfx_validate but applies the TEXT font rule of an API level. */
+int tinyrt_gfx_validate_level(const void *,uint32_t,const tinyrt_gfx_resources_t *,uint32_t *,uint32_t *,uint32_t);
 /* Conservative physical pixel visits, called after validation. */
 uint64_t tinyrt_gfx_work(const void *,uint32_t,uint32_t,uint32_t,uint32_t);
 struct tinyrt_frame;

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 #define TINYRT_PACKAGE_HEADER_SIZE 256u
 #define TINYRT_PACKAGE_ABI_VERSION 1u
-#define TINYRT_HOST_API_LEVEL 10u
+#define TINYRT_HOST_API_LEVEL 11u
 #define TINYRT_PERMISSION_DRAW 1u
 #define TINYRT_PERMISSION_INPUT 2u
 #define TINYRT_PERMISSION_STORAGE 4u
@@ -74,6 +74,22 @@ typedef struct {
     uint8_t sha256[32]; /* Complete section, including its 32-byte header. */
 } tinyrt_package_cover_t;
 #define TINYRT_FONT_SECTION_MAX_SIZE (512u * 1024u)
+/* Text font selector: (family << 8) | px. Level 1..10 accept only family 0 at
+ * 18/24/36/48. Level 11 accepts family 0..15 and any px in 12..96; the host
+ * draws an exact packaged face or falls back to the nearest system size. */
+#define TINYRT_FONT_PX_MIN 12u
+#define TINYRT_FONT_PX_MAX 96u
+#define TINYRT_FONT_FAMILY_MAX 15u
+#define TINYRT_FONT_FACES_MAX 16u
+#define TINYRT_FONT_PX(font) ((uint32_t)(font) & 0xffu)
+#define TINYRT_FONT_FAMILY(font) (((uint32_t)(font) >> 8) & 0xffu)
+static inline bool tinyrt_font_valid(uint32_t level, uint32_t font) {
+    uint32_t px = TINYRT_FONT_PX(font), family = TINYRT_FONT_FAMILY(font);
+    if (level < 11u)
+        return font == 18u || font == 24u || font == 36u || font == 48u;
+    return !(font >> 16) && family <= TINYRT_FONT_FAMILY_MAX &&
+           px >= TINYRT_FONT_PX_MIN && px <= TINYRT_FONT_PX_MAX;
+}
 #define TINYRT_LOCALIZED_TITLE_SECTION_SIZE 200u
 typedef struct {
     uint32_t offset, size;

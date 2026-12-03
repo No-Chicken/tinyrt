@@ -117,33 +117,39 @@ static tinyrt_status_t inspect_font_glyphs(const tinyrt_store_io_t *io,uint32_t 
     return TINYRT_OK;
 }
 
-static tinyrt_status_t inspect_font(const tinyrt_store_io_t *io,uint32_t base,uint32_t size)
+static tinyrt_status_t inspect_font(const tinyrt_store_io_t *io,uint32_t base,uint32_t size,uint32_t level)
 {
     uint8_t header[32];
     if(size<sizeof(header) || size>TINYRT_FONT_SECTION_MAX_SIZE) return TINYRT_VERIFY_FAILED;
     tinyrt_status_t r=io->read(io->ctx,base,header,sizeof(header));
     if(r!=TINYRT_OK) return r;
-    uint32_t faces=get32(header+16), data_start=32u+faces*32u;
-    if(memcmp(header,"TRFNT001",8) || get16(header+8)!=1 || get16(header+10)!=4 ||
-       get32(header+12)!=32 || !faces || faces>4 || get32(header+20)!=32 ||
+    /* Schema 1: 1..4 faces from 18/24/36/48. Schema 2 (Level 11): 1..16 faces,
+     * each keyed by (family, px) and carrying its own code point set. */
+    uint32_t schema=get16(header+8),faces=get32(header+16),data_start=32u+faces*32u;
+    uint32_t max_faces=schema==2 ? TINYRT_FONT_FACES_MAX : 4u;
+    if(memcmp(header,"TRFNT001",8) || (schema!=1 && (schema!=2 || level<11)) || get16(header+10)!=4 ||
+       get32(header+12)!=32 || !faces || faces>max_faces || get32(header+20)!=32 ||
        !all_zero(header+24,8) || data_start>size)
         return TINYRT_VERIFY_FAILED;
-    font_region_t regions[4u*3u];
-    uint32_t count=0,previous_px=0;
+    font_region_t regions[TINYRT_FONT_FACES_MAX*3u];
+    uint32_t count=0,previous_key=0;
     for(uint32_t i=0;i<faces;++i) {
         uint8_t face[32];
         r=io->read(io->ctx,base+32u+i*32u,face,sizeof(face));
         if(r!=TINYRT_OK) return r;
-        uint32_t px=get16(face),glyphs=get32(face+8);
-        if((px!=18 && px!=24 && px!=36 && px!=48) || px<=previous_px ||
-           !get16(face+2) || get16(face+6) || !glyphs || glyphs>8000 || get32(face+28) ||
+        uint32_t px=get16(face),family=get16(face+6),glyphs=get32(face+8);
+        bool size_ok=schema==1 ? (px==18 || px==24 || px==36 || px==48) && !family
+                               : px>=TINYRT_FONT_PX_MIN && px<=TINYRT_FONT_PX_MAX && family<=TINYRT_FONT_FAMILY_MAX;
+        uint32_t key=(family<<8)|px;
+        if(!size_ok || key<=previous_key ||
+           !get16(face+2) || !glyphs || glyphs>8000 || get32(face+28) ||
            !add_font_region(regions,&count,data_start,size,get32(face+12),4u*glyphs) ||
            !add_font_region(regions,&count,data_start,size,get32(face+16),12u*glyphs) ||
            !add_font_region(regions,&count,data_start,size,get32(face+20),get32(face+24)))
             return TINYRT_VERIFY_FAILED;
         r=inspect_font_glyphs(io,base,face,px);
         if(r!=TINYRT_OK) return r;
-        previous_px=px;
+        previous_key=key;
     }
     return TINYRT_OK;
 }
@@ -206,7 +212,7 @@ static tinyrt_status_t parse_sections(const tinyrt_store_io_t *io,uint32_t base,
                get32(cover+24)!=88200 || get32(cover+28)!=45000) return TINYRT_VERIFY_FAILED;
             m->cover.offset=off;m->cover.size=size;m->cover.codec=get16(cover+10);
         } else if(kind==5) {
-            r=inspect_font(io,base+off,size);
+            r=inspect_font(io,base+off,size,m->policy.min_api_level);
             if(r!=TINYRT_OK) return r;
             m->font.offset=off;m->font.size=size;
         } else {

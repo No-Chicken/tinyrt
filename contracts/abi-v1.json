@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 10,
+  "api_level": 11,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -9,6 +9,14 @@
     "level_10": {"commands": 144, "text_bytes": 255, "images": 2, "pixel_bytes_total": 122880, "memory_pages": 20, "instruction_budget": 125000, "kv_keys": 24, "blob_bytes": 8192}
   },
   "level_10": {"invalid_arguments": "Ordinary stage and range errors return -1. Permission violations and invalid Wasm memory still trap.", "media": "Audio and haptics may also run during render.", "input": "input_events, imu_config and time_subscribe may also run during event."},
+  "level_11": {
+    "fonts": "draw_text_box, text_measure and gfx TEXT accept TR_FONT(family, px) = (family << 8) | px with family 0..15 and px 12..96. Bare 18/24/36/48 keep their meaning. The package font section may use schema 2 with up to 16 (family, px) faces, each with its own code points. The host draws the exact packaged face, or the nearest system size when absent.",
+    "font_px_min": 12,
+    "font_px_max": 96,
+    "font_family_max": 15,
+    "font_faces_max": 16,
+    "hall_title_px": 28
+  },
   "text_flags": {"WRAP": 16},
   "imports": [
     {
@@ -205,7 +213,7 @@
       "signature": "(iiiiiiiii)i",
       "permission": 1,
       "since_level": 1,
-      "limits": "Level 5 可以在 align 追加 WRAP 0x10，允许 LF 并按框宽换行 / Level 5 optionally ORs WRAP into align and allows LF"
+      "limits": "Level 5 可以在 align 追加 WRAP 0x10，允许 LF 并按框宽换行；Level 11 的 font_px 可用 TR_FONT(family, 12..96) / Level 5 optionally ORs WRAP into align and allows LF; Level 11 font_px may be TR_FONT(family, 12..96)"
     },
     {
       "name": "fb_config",
@@ -786,7 +794,7 @@
       "permission": 1,
       "since_level": 5,
       "stages": ["init", "event", "render"],
-      "limits": "可显示 UTF-8，允许 LF。字号为 18/24/36/48，max_w=0 不按宽度换行，结果为 3 x i32 / displayable UTF-8 with LF, width/height/lines",
+      "limits": "可显示 UTF-8，允许 LF。字号为 18/24/36/48，Level 11 可用 TR_FONT(family, 12..96)。max_w=0 不按宽度换行，结果为 3 x i32 / displayable UTF-8 with LF; 18/24/36/48, or TR_FONT(family, 12..96) at Level 11; width/height/lines",
       "errors": "0 成功 / success；−2 暂时不可用 / unavailable；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
     },
     {

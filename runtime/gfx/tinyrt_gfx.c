@@ -295,6 +295,13 @@ static int valid_utf8(const uint8_t *p, uint32_t n) {
 int tinyrt_gfx_validate(const void *data, uint32_t len,
                         const tinyrt_gfx_resources_t *r, uint32_t *count,
                         uint32_t *error) {
+  /* Renderers re-check records that already passed the per-package rule. */
+  return tinyrt_gfx_validate_level(data, len, r, count, error,
+                                   TINYRT_HOST_API_LEVEL);
+}
+int tinyrt_gfx_validate_level(const void *data, uint32_t len,
+                              const tinyrt_gfx_resources_t *r, uint32_t *count,
+                              uint32_t *error, uint32_t level) {
   uint32_t off = 0, n = 0;
   if (count)
     *count = 0;
@@ -352,9 +359,7 @@ int tinyrt_gfx_validate(const void *data, uint32_t len,
         return -1;
       break;
     case TINYRT_GFX_TEXT:
-      if (sz < 36 || !rect(p) ||
-          (u32(p + 16) != 18 && u32(p + 16) != 24 && u32(p + 16) != 36 &&
-           u32(p + 16) != 48) ||
+      if (sz < 36 || !rect(p) || !tinyrt_font_valid(level, u32(p + 16)) ||
           u32(p + 20) > 2 || u32(p + 24) > 65535 || !u32(p + 28) ||
           u32(p + 28) > 63)
         return -1;

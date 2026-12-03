@@ -231,9 +231,9 @@ typedef struct {
 /* 完整记录长度为 36、52 或 56 字节，Level 5 应用另可读取 68 字节记录，Level 9 应用另可读取 76 字节记录。 */
 TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 /* DRAW，init/event/render。max_w=0 时不按宽度换行，out 依次为宽、高、行数。 */
-/* Level 9, REMOTE_INPUT: one focused text box per app run, mirrored live to the
- * bonded phone or pogo keyboard. The host opens and closes the BLE input window.
- * EV_EDIT (16): x caret byte (-1 unknown), y value bytes, arg source(0 pogo,1 BLE)
+/* Level 9, REMOTE_INPUT: one focused text box per app run. The host manages
+ * the BLE input window. Development firmware can also accept edits over USB.
+ * EV_EDIT (16): x caret byte (-1 unknown), y value bytes, arg source(0 pogo,1 BLE,2 USB debug)
  * | COMMIT 0x100 | CANCEL 0x200 | FOCUS_LOST 0x400. Edits coalesce to <=20/s; the
  * last value and COMMIT always arrive. Read the value with text_value. */
 #define TINYRT_EV_EDIT 16

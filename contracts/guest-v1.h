@@ -232,8 +232,8 @@ typedef struct {
 TINYRT_IMPORT(sys_info) int32_t sys_info(void *destination,uint32_t length);
 /* DRAW，init/event/render。max_w=0 时不按宽度换行，out 依次为宽、高、行数。 */
 /* Level 9, REMOTE_INPUT: one focused text box per app run. The host manages
- * the BLE input window. Development firmware can also accept edits over USB.
- * EV_EDIT (16): x caret byte (-1 unknown), y value bytes, arg source(0 pogo,1 BLE,2 USB debug)
+ * the BLE input window. The USB cable carries the same edits as pogo and BLE.
+ * EV_EDIT (16): x caret byte (-1 unknown), y value bytes, arg source(0 pogo,1 BLE,2 USB cable)
  * | COMMIT 0x100 | CANCEL 0x200 | FOCUS_LOST 0x400. Edits coalesce to <=20/s; the
  * last value and COMMIT always arrive. Read the value with text_value. */
 #define TINYRT_EV_EDIT 16

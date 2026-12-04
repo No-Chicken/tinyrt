@@ -1045,7 +1045,7 @@
     },
     "TINYRT_EV_EDIT": {
       "value": 16, "since_level": 9,
-      "payload": "x=UTF-8 caret byte (-1 unknown), y=UTF-8 value bytes, arg=source (0 pogo, 1 BLE, 2 USB debug) | COMMIT 0x100 | CANCEL 0x200 | FOCUS_LOST 0x400"
+      "payload": "x=UTF-8 caret byte (-1 unknown), y=UTF-8 value bytes, arg=source (0 pogo, 1 BLE, 2 USB cable) | COMMIT 0x100 | CANCEL 0x200 | FOCUS_LOST 0x400"
     }
   },
   "storage": {

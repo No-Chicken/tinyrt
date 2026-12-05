@@ -187,6 +187,8 @@ typedef struct {
     int32_t (*opus_dec_open)(void);
     int32_t (*opus_decode)(const void *packet,uint32_t packet_len,void *pcm,uint32_t capacity);
     int32_t (*opus_dec_close)(void);
+    /* Level 12: schedule normal stop after the event callback returns. */
+    int32_t (*app_exit)(void);
 } tinyrt_device_api_t;
 
 typedef struct {
@@ -281,6 +283,8 @@ uint32_t tinyrt_runtime_clock_interval_ms(const tinyrt_runtime_t *);
 /* Optional PRESS=3/MOVE=4/CANCEL=5 subscription bits; zero for legacy, stopped,
  * failed or uninitialized instances. RELEASE=1 and CLOCK=2 remain unchanged. */
 uint32_t tinyrt_runtime_input_events(const tinyrt_runtime_t *);
+/* Edge ownership is a routing option, not event kind 9 (MIC_LEVEL). */
+bool tinyrt_runtime_edge_owned(const tinyrt_runtime_t *);
 const char *tinyrt_runtime_last_error(const tinyrt_runtime_t *);
 void tinyrt_runtime_destroy(tinyrt_runtime_t *);
 #ifdef __cplusplus

@@ -66,6 +66,7 @@ tinyrt_status_t tinyrt_manager_generation(tinyrt_manager_t *,uint64_t *);
 tinyrt_status_t tinyrt_manager_stats(tinyrt_manager_t *,tinyrt_store_stats_t *);
 uint32_t tinyrt_manager_clock_interval_ms(const tinyrt_manager_t *);
 uint32_t tinyrt_manager_input_events(const tinyrt_manager_t *);
+bool tinyrt_manager_edge_owned(const tinyrt_manager_t *);
 /* Runtime allocator telemetry (not the separately allocated manager/store).
  * NULL returns zero. Limit is TINYRT_RUNTIME_HEAP_LIMIT. */
 size_t tinyrt_manager_memory_used(const tinyrt_manager_t *);

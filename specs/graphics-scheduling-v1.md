@@ -97,10 +97,14 @@ installation verifies the package before exposing its resources.
 
 ## Input and backend selection
 
-`input_events(mask)` is INPUT/init-only and accepts 0, 56, 64 or 120. Mask 56
+`input_events(mask)` requires INPUT and runs during init or, from Level 10, event. The base mask is 0, 56, 64 or 120. Mask 56
 selects touch press/move/release/cancel. Mask 64 selects KEY1 event 6 with x=1,
 y=1 pressed/0 released, arg=0. Mask 120 combines them. Cancel clears held touch
-and keys. Products keep their host exit policy independent of guest input.
+and keys. Add 0x80 for motion or 0x100 for gamepad. At Level 12, add
+`TINYRT_INPUT_EDGE_MASK` (0x200) to route edge touches to the guest. It also enables
+the full touch lifecycle. A guest can call
+`app_exit()` during an event to schedule a normal stop after the callback. The
+host keeps a physical escape action independent of guest input.
 `runtime_backend()` requires no permission and returns 0 for classic interpreter
 or 1 for AOT. Guests may choose bounded work batches; this is not a speed metric.
 

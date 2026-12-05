@@ -60,6 +60,8 @@ typedef struct {int32_t level_pct,charging,full,voltage_mv;} tinyrt_battery_t;
 #endif
 TINYRT_IMPORT(acc_read) int32_t acc_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(acc_send) int32_t acc_send(uint32_t type,const void *src,uint32_t length);
+/* Level 12, event: request orderly exit after this callback. 0 accepted, -1 unavailable. */
+TINYRT_IMPORT(app_exit) int32_t app_exit(void);
 /* Current authenticated resources, init/event only, reads <=4096 bytes. */
 TINYRT_IMPORT(asset_read) int32_t asset_read(uint32_t offset,void *destination,uint32_t length);
 /* AUDIO=16, init/event and Level 10 render, PCM16 LE mono16000Hz, 2..32000 even bytes; max4 requests. 0 queued,1 busy. */
@@ -153,7 +155,7 @@ TINYRT_IMPORT(https_get) int32_t https_get(const char *url,uint32_t length);
 TINYRT_IMPORT(https_read) int32_t https_read(void *dst,uint32_t capacity);
 TINYRT_IMPORT(imu_config) int32_t imu_config(uint32_t rate_hz,uint32_t mask);
 TINYRT_IMPORT(imu_read) int32_t imu_read(void *dst,uint32_t length);
-/* INPUT=2, init and Level 10 event, lifecycle0x38/userkey0x40/motion0x80/gamepad0x100; zero legacy release. */
+/* INPUT=2, init and Level 10 event, lifecycle0x38/userkey0x40/motion0x80/gamepad0x100/edge0x200 (Level 12); zero legacy release. */
 TINYRT_IMPORT(input_events) int32_t input_events(uint32_t mask);
 TINYRT_IMPORT(kv_get) int32_t kv_get(uint32_t key,int32_t fallback);
 TINYRT_IMPORT(kv_set) int32_t kv_set(uint32_t key,int32_t value);
@@ -281,6 +283,8 @@ TINYRT_IMPORT(ws_state) int32_t ws_state(int32_t handle);
 #define TINYRT_INPUT_LIFECYCLE_MASK 0x38u
 #define TINYRT_USER_KEY_EVENT 6
 #define TINYRT_INPUT_USER_KEY_MASK 0x40u
+/* Level 12: deliver edge touches to the app. Includes touch lifecycle (press/move/cancel). */
+#define TINYRT_INPUT_EDGE_MASK 0x200u
 #define TINYRT_EV_MOTION 7
 #define TINYRT_IN_MOTION 0x80u
 /* MOTION: x=ax, y=ay, arg=az, signed mg in raw sensor axes, -16000..16000.
@@ -316,7 +320,7 @@ TINYRT_IMPORT(ws_state) int32_t ws_state(int32_t handle);
 #define TINYRT_PAD_RT_VALUE(a) (((a)>>8)&0xff)
 #define TINYRT_PAD_CONNECTED(a) (((a)>>16)&1)
 /* USER_KEY_EVENT: x=1, y=1 pressed / 0 released, arg=0. Opt in during init.
- * Accept masks 0, 0x38, 0x40 or 0x78, optionally OR 0x80 and/or 0x100. CANCEL clears touch and keys. */
+ * Accept masks 0, 0x38, 0x40 or 0x78, optionally OR 0x80, 0x100, and (Level 12) 0x200. CANCEL clears touch and keys. */
 /* Export these exact signatures. Return 0 on success. Each host call is bounded;
  * only render may draw, and every drawn frame starts with draw_clear. Text is UTF-8,
  * 1..63 bytes (Level 4: 95; Level 10: 255). Storage keys 0..15 (Level 4: 0..23) contain app-scoped i32 values.

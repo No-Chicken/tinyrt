@@ -114,7 +114,7 @@ struct tinyrt_runtime {
     bool gfx_open,gfx_rejected,fb_presented;
     int32_t width, height;
     uint32_t clock_interval_ms, callback, input_events, audio_requests, image_count;
-    bool ready, failed, stopped, skipped, aot;
+    bool ready, failed, stopped, skipped, aot, edge_owned, exit_requested;
     uint32_t hardware_events, mic_flags;
     uint32_t opus_pcm_bytes;
     bool opus_decoder;
@@ -406,15 +406,28 @@ static int32_t kv_get(wasm_exec_env_t e, uint32_t key, int32_t fallback)
     if (key >= kv_capacity(r) || !r->host.kv_get) return invalid_call(r, "key or storage callback invalid");
     return r->host.kv_get(r->host.ctx, key, fallback);
 }
+static int32_t app_exit(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    const tinyrt_device_api_t *d=r->host.device;
+    if (r->callback != 1 || !d || !d->app_exit) return -1;
+    if (r->exit_requested) return 0;
+    int32_t rc=d->app_exit();
+    if (rc==0) r->exit_requested=true;
+    return rc;
+}
 static int32_t input_events(wasm_exec_env_t e, uint32_t mask)
 {
     tinyrt_runtime_t *r=context(e);
     if (!permission(r,TINYRT_PERMISSION_INPUT)) return -1;
     /* MOTION=0x80 与 GAMEPAD=0x100 可以叠加在任何触摸/按键组合上。 */
-    uint32_t pointer_mask = mask & ~(128u | 256u);
+    const uint32_t edge_mask = r->policy.min_api_level >= 12 ? 0x200u : 0;
+    uint32_t pointer_mask = mask & ~(128u | 256u | edge_mask);
     if (r->callback > (level10(r) ? 1u : 0u) || (pointer_mask != 0 && pointer_mask != 56 && pointer_mask != 64 && pointer_mask != 120))
         return invalid_call(r,"input subscription or callback invalid");
-    r->input_events=mask;return 0;
+    r->edge_owned=(mask & edge_mask) != 0;
+    r->input_events=(mask & ~edge_mask) | (r->edge_owned ? 0x38u : 0u);
+    return 0;
 }
 static int32_t kv_set(wasm_exec_env_t e, uint32_t key, int32_t value)
 {
@@ -1313,6 +1326,7 @@ static int32_t runtime_backend(wasm_exec_env_t e) { return context(e)->aot ? 1 :
 static NativeSymbol natives[] = {
     { "acc_read", (void *)acc_read, "(ii)i", NULL },
     { "acc_send", (void *)acc_send, "(iii)i", NULL },
+    { "app_exit", (void *)app_exit, "()i", NULL },
     { "asset_read", (void *)asset_read, "(iii)i", NULL },
     { "audio_play", (void *)audio_play, "(iii)i", NULL },
     { "audio_queue_free", (void *)audio_queue_free, "()i", NULL },
@@ -1403,9 +1417,9 @@ static NativeSymbol natives[] = {
     { "ws_send", (void *)ws_send, "(iiii)i", NULL },
     { "ws_state", (void *)ws_state, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 4, 0, 3, 4, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 80, 80, 80, 80, 80, 80, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
-static const unsigned since_level[] = { 4, 4, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 10, 10, 10, 10, 10, 10, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
+static const unsigned arity[] = { 2, 3, 0, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 4, 0, 3, 4, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 80, 80, 80, 80, 80, 80, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
+static const unsigned since_level[] = { 4, 4, 12, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 10, 10, 10, 10, 10, 10, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -1825,6 +1839,8 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
 {
     if (!r || !r->ready || r->stopped || kind < 1 || kind > TINYRT_EV_EDIT) return TINYRT_INVALID_ARGUMENT;
     if (r->failed) return TINYRT_VERIFY_FAILED;
+    /* An accepted exit leaves only the normal stop callback to run. */
+    if (r->exit_requested) return TINYRT_OK;
     if(kind==7 && (r->hardware_events&(1u<<7))) {
         if(!(r->policy.permissions&TINYRT_PERMISSION_SENSOR)) return TINYRT_INVALID_ARGUMENT;
     } else if (kind!=2 && kind<=8 && !(r->policy.permissions&TINYRT_PERMISSION_INPUT)) return TINYRT_INVALID_ARGUMENT;
@@ -1873,6 +1889,7 @@ tinyrt_status_t tinyrt_runtime_render(tinyrt_runtime_t *r, tinyrt_frame_t *out)
     out->count = 0;
     if (!r || !r->ready || r->stopped) return TINYRT_INVALID_ARGUMENT;
     if (r->failed) return TINYRT_VERIFY_FAILED;
+    if (r->exit_requested) return TINYRT_OK;
     r->skipped = false;
     r->gfx_open=false;r->gfx_rejected=false;
     r->image_count=0;
@@ -1893,6 +1910,10 @@ tinyrt_status_t tinyrt_runtime_render(tinyrt_runtime_t *r, tinyrt_frame_t *out)
 uint32_t tinyrt_runtime_clock_interval_ms(const tinyrt_runtime_t *r)
 {
     return r && r->ready && !r->failed && !r->stopped ? r->clock_interval_ms : TINYRT_DEFAULT_CLOCK_INTERVAL_MS;
+}
+bool tinyrt_runtime_edge_owned(const tinyrt_runtime_t *r)
+{
+    return r && r->ready && !r->failed && !r->stopped && r->edge_owned;
 }
 uint32_t tinyrt_runtime_input_events(const tinyrt_runtime_t *r)
 {

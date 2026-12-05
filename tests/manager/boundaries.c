@@ -66,6 +66,7 @@ tinyrt_status_t tinyrt_runtime_render(tinyrt_runtime_t *r,tinyrt_frame_t *out) {
  out->commands[0].rgb=(uint32_t)r->host.kv_get(r->host.ctx,runtime_test_key,0);return TINYRT_OK;
 }
 uint32_t tinyrt_runtime_clock_interval_ms(const tinyrt_runtime_t *r) {return r?17:100;}
+bool tinyrt_runtime_edge_owned(const tinyrt_runtime_t *r) {(void)r;return false;}
 uint32_t tinyrt_runtime_input_events(const tinyrt_runtime_t *r) {(void)r;return 0;}
 size_t tinyrt_runtime_memory_used(void) {return runtime_live?256:0;}
 size_t tinyrt_runtime_memory_peak(void) {return 256;}

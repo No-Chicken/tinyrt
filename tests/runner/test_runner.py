@@ -276,6 +276,13 @@ class Runner(unittest.TestCase):
         self.assertEqual(r[3]['kv'][0],r[2]['kv'][0])
         self.assertEqual(r[-1]['heap_bytes'],0)
         self.assertTrue(all(x['frame'][0]['kind']==1 for x in r[:-1]))
+    def test_guest_exit_stops_once_and_clears_frame(self):
+        p,r = self.run_guest('exit_event', 'touch 10 20\nadvance 100\ncapture\n',
+                             '--min-api-level','12')
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual([item['phase'] for item in r], ['init','touch','stop','capture','shutdown'])
+        self.assertFalse(r[3]['frame'])
+        self.assertEqual(r[-1]['heap_bytes'],0)
     def test_budget_trap_fails_and_releases_runtime(self):
         p,r=self.run_guest('spin','touch 10 20\n')
         self.assertNotEqual(p.returncode,0)

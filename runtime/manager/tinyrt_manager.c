@@ -674,6 +674,9 @@ tinyrt_status_t tinyrt_manager_stats(tinyrt_manager_t *m,tinyrt_store_stats_t *o
 uint32_t tinyrt_manager_clock_interval_ms(const tinyrt_manager_t *m) {
     return tinyrt_runtime_clock_interval_ms(m?m->runtime:NULL);
 }
+bool tinyrt_manager_edge_owned(const tinyrt_manager_t *m) {
+    return m && tinyrt_runtime_edge_owned(m->runtime);
+}
 uint32_t tinyrt_manager_input_events(const tinyrt_manager_t *m) {
     return tinyrt_runtime_input_events(m?m->runtime:NULL);
 }

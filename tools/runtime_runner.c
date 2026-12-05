@@ -340,7 +340,10 @@ static int32_t sim_mic_open(uint32_t rate,uint32_t flags) {
     (void)rate; return mic_replay_open(now_ms_value,flags);
 }
 static int32_t sim_mic_gain(int32_t db) {return mic_replay_gain(now_ms_value,db);}
+static bool sim_exit_requested;
+static int32_t sim_app_exit(void) { sim_exit_requested=true;return 0; }
 static const tinyrt_device_api_t sim_device={
+    .app_exit=sim_app_exit,
     .imu_config=sim_config,.imu_read=sim_motion,.time_local=sim_datetime,.battery_info=sim_power,
     .display_brightness=sim_set_brightness,.screen_keep_on=sim_set_keep_on,.audio_write=sim_write_audio,
     .audio_queue_free=sim_queue_free,.audio_tone=sim_tone,.haptic_pattern=sim_pattern,
@@ -474,9 +477,10 @@ static int parse_range(const char *s, long low, long high, int32_t *out) {
 }
 static tinyrt_status_t cycle(tinyrt_runtime_t *rt, const char *phase, int init,
                             int32_t kind, int32_t x, int32_t y, int32_t arg) {
+    if (sim_exit_requested) return TINYRT_OK;
     saved_t before=saved; double start=milliseconds();
     tinyrt_status_t result=init ? tinyrt_runtime_init(rt,x,y) : tinyrt_runtime_event(rt,kind,x,y,arg);
-    if (result==TINYRT_OK) { tinyrt_frame_release(&frame); result=tinyrt_runtime_render(rt,&frame); }
+    if (result==TINYRT_OK && !sim_exit_requested) { tinyrt_frame_release(&frame); result=tinyrt_runtime_render(rt,&frame); }
     if (result==TINYRT_OK && frame.count && frame.commands[0].kind==TINYRT_DRAW_RASTER) {
         uint32_t count=frame.count;frame.count=1;
         for(uint32_t strip_y=0;strip_y<466;strip_y+=32) { uint32_t rows=466-strip_y;if(rows>32)rows=32;
@@ -602,6 +606,14 @@ int main(int argc, char **argv) {
         if (!op) continue;
         char *a=strtok(NULL," \t\r\n"), *b=strtok(NULL," \t\r\n"), *extra=strtok(NULL," \t\r\n");
         uint32_t x=0,y=0;
+        /* No guest callbacks between orderly exit and the next launch. Keep
+         * virtual time and captures available to preview scripts. */
+        if(sim_exit_requested && !rt) {
+            if(!strcmp(op,"restart") || !strcmp(op,"reboot")) sim_exit_requested=false;
+            else if ((!strcmp(op,"advance") || !strcmp(op,"time")) && parse_u32(a,&x) && !b) {
+                now_ms_value=x;continue;
+            } else if(strcmp(op,"capture")) continue;
+        }
         if(!strcmp(op,"link")) {
             int32_t state;
             if(!parse_range(a,0,3,&state) || b) {exit_code=usage();break;}
@@ -672,7 +684,7 @@ int main(int argc, char **argv) {
             /* Match svc_apps event_owner: automatic delivery respects the
              * manifest. Explicit tick remains a strict runtime diagnostic. */
             int64_t previous_minute=(sim_epoch+now_ms_value/1000)/60;
-            while ((policy.permissions&TINYRT_PERMISSION_CLOCK) && next_clock_deadline<=x) {
+            while (!sim_exit_requested && (policy.permissions&TINYRT_PERMISSION_CLOCK) && next_clock_deadline<=x) {
                 result=advance_mic(rt,(uint32_t)next_clock_deadline);
                 if(result!=TINYRT_OK) break;
                 result=cycle(rt,"tick",0,2,0,0,(int32_t)now_ms_value);
@@ -736,6 +748,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(op,"stop") && !a) {
             result=stop_instance(&rt,"stop");
         } else { exit_code=usage(); break; }
+        if (result==TINYRT_OK && sim_exit_requested && rt) result=stop_instance(&rt,"stop");
         if (result!=TINYRT_OK) { exit_code=1; break; }
     }
     if (ferror(stdin)) exit_code=2;

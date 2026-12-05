@@ -80,6 +80,12 @@ def fixtures():
         result["input_motion_"+str(mask)]=guest(input_imports,input_render,init=code([mask],1)+c(0),event=input_event)
     for mask in (256,312,376,384,504):
         result["input_gamepad_"+str(mask)]=guest(input_imports,input_render,init=code([mask],1)+c(0),event=input_event)
+    for mask in (0x200, 0x400):
+        result["edge_"+str(mask)] = guest(input_imports, input_render, init=c(mask)+call(1), event=input_event)
+    # app_exit must return -1 in init and stop; both callbacks return zero on success.
+    invalid_stage = call(0) + c(1) + b"\x6a"
+    result["exit_event"] = guest([("app_exit",0),("draw_clear",1)], code([0],1)+c(0),
+                                 init=invalid_stage, event=call(0), stop=invalid_stage)
     result["backend_classic"]=guest([("draw_clear",1),("runtime_backend",0)],call(1)+call(0)+b"\x1a"+c(0))
     result["input_disabled"]=guest(input_imports,input_render,init=code([0x38],1)+code([0],1)+c(0),event=input_event)
     for mask in (1,8,16,32,55,65,264,512,-1):

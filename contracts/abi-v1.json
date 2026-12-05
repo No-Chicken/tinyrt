@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 11,
+  "api_level": 12,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -39,6 +39,15 @@
       ],
       "limits": "type 0x70..0x7f, 0..58 bytes, 间隔 / spacing ≥ 20 ms",
       "errors": "0 成功 / sent；1 限速 / rate limited；−1 发送失败 / I/O failure；−2 未连接 / disconnected；普通参数错误：Level 10 返回 −1，旧包触发 trap / invalid arguments return -1 at Level 10; earlier levels trap"
+    },
+    {
+      "name": "app_exit",
+      "signature": "()i",
+      "permission": 0,
+      "since_level": 12,
+      "stages": ["event"],
+      "limits": "请求宿主在事件回调结束后正常停止当前应用 / request an orderly stop after the event returns",
+      "errors": "0 已受理 / accepted; -1 当前无法退出 / unavailable"
     },
     {
       "name": "asset_read",
@@ -1105,8 +1114,25 @@
       384,
       440,
       448,
-      504
+      504,
+      512,
+      568,
+      576,
+      632,
+      640,
+      696,
+      704,
+      760,
+      768,
+      824,
+      832,
+      888,
+      896,
+      952,
+      960,
+      1016
     ],
+    "edge": {"mask": 512, "since_level": 12, "delivery": "Forward edge touches using normal pointer events. Implies touch lifecycle for press, move and cancel. No separate gesture event."},
     "init_only_before_level": 10,
     "press": 3,
     "move": 4,

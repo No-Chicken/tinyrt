@@ -45,6 +45,12 @@ extern "C" {
 #define TINYRT_NET_TOTAL_MAX_MS 3600000u
 #define TINYRT_NET_IDLE_MIN_MS 1000u
 #define TINYRT_NET_IDLE_MAX_MS 300000u
+/* Level 13 附近徽章直连：一次一包，无路由器、无中转服务器。 */
+#define TINYRT_PEER_MAX_BYTES 1400u
+#define TINYRT_PEER_BROADCAST 0u
+#define TINYRT_PEER_CODE_MAX 999999u
+#define TINYRT_PEER_PENDING (-3)
+#define TINYRT_PEER_SHORT_BUFFER (-4)
 /* Level 9 焦点式文本输入。 */
 #define TINYRT_EV_EDIT 16
 #define TINYRT_FOCUS_TEXT_MAX 256u
@@ -189,6 +195,20 @@ typedef struct {
     int32_t (*opus_dec_close)(void);
     /* Level 12: schedule normal stop after the event callback returns. */
     int32_t (*app_exit)(void);
+    /* Level 13 PEER. The host owns the radio, filters packets to the current app
+     * and hands the guest session-local peer numbers 1.. instead of addresses.
+     * open/close never wait for the radio: open returns 0 when the start is
+     * accepted, -2 unavailable. channel 0 means the host default.
+     * send: peer 0 broadcasts; 0 queued, 1 busy (starting, rate limit or queue
+     * full), -1 invalid, -2 unknown peer or radio failed.
+     * recv: one packet, bytes or PENDING; SHORT_BUFFER keeps it; -2 radio failed.
+     * pair: derive a link key from a code both screens show; 0, -1, -2 no slot.
+     * Borrowed spans; copy before returning. */
+    int32_t (*peer_open)(uint32_t channel,uint32_t flags);
+    int32_t (*peer_send)(uint32_t peer,const void *data,uint32_t length);
+    int32_t (*peer_recv)(uint32_t *peer,int32_t *rssi,void *dst,uint32_t capacity);
+    int32_t (*peer_pair)(uint32_t peer,uint32_t code);
+    void (*peer_close)(void);
 } tinyrt_device_api_t;
 
 typedef struct {

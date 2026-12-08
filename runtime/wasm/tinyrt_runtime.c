@@ -121,6 +121,8 @@ struct tinyrt_runtime {
     uint32_t last_accessory_send_ms;
     bool accessory_sent, https_active, wifi_configured, link_opened, text_pending;
     uint32_t http_handles, ws_handles, sock_handles, net_total_ms, net_idle_ms;
+    bool peer_opened;
+    uint32_t peer_channel;
     uint32_t log_since_ms, log_count, log_dropped;
     char error[192];
 };
@@ -563,6 +565,8 @@ static int32_t wifi_configure(wasm_exec_env_t e,uint32_t ssid_ptr,uint32_t ssid_
         release_https(r);
         release_net(r);
     } else if(r->https_active || r->http_handles || r->ws_handles || r->sock_handles) return -2;
+    /* Level 13: the peer radio decides its channel at open; keep it stable. */
+    if(r->peer_opened) return -2;
     int32_t result=d->wifi_configure(ssid,ssid_len,password,password_len);
     if(!result) r->wifi_configured=ssid_len!=0;
     return result;
@@ -810,6 +814,77 @@ static int32_t sock_close(wasm_exec_env_t e,int32_t h)
     return 0;
 }
 
+/* Level 13 PEER: nearby badges without a router or relay server. Invalid use
+ * returns -1; only spans outside linear memory trap. The host filters packets
+ * to this app and hides addresses behind session-local peer numbers. */
+static bool peer_channel_valid(uint32_t channel)
+{
+    return channel==0 || channel==1 || channel==6 || channel==11;
+}
+static void release_peer(tinyrt_runtime_t *r)
+{
+    if(r->peer_opened) {
+        r->host.device->peer_close();
+        r->peer_opened=false;
+    }
+}
+static int32_t peer_open(wasm_exec_env_t e,uint32_t channel,uint32_t flags)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_PEER)) return -1;
+    if(r->callback>1 || flags || !peer_channel_valid(channel)) return -1;
+    if(r->peer_opened) return channel==r->peer_channel ? 0 : -1;
+    const tinyrt_device_api_t *d=r->host.device;
+    if(!d || !d->peer_open || !d->peer_send || !d->peer_recv || !d->peer_pair || !d->peer_close) return -2;
+    int32_t rc=d->peer_open(channel,flags);
+    if(!rc) {
+        r->peer_opened=true;
+        r->peer_channel=channel;
+    }
+    return rc;
+}
+static int32_t peer_send(wasm_exec_env_t e,uint32_t peer,uint32_t ptr,uint32_t length)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_PEER)) return -1;
+    if(r->callback>2 || !r->peer_opened || length>TINYRT_PEER_MAX_BYTES) return -1;
+    const void *data;
+    if(!span(r,ptr,length,&data)) return -1;
+    return r->host.device->peer_send(peer,data,length);
+}
+static int32_t peer_recv(wasm_exec_env_t e,uint32_t peer_ptr,uint32_t rssi_ptr,uint32_t ptr,uint32_t capacity)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_PEER)) return -1;
+    if(r->callback>2 || !r->peer_opened || capacity>TINYRT_NET_IO_MAX_BYTES) return -1;
+    uint8_t *peer_out=guest_span(r,peer_ptr,sizeof(uint32_t));
+    uint8_t *rssi_out=peer_out ? guest_span(r,rssi_ptr,sizeof(int32_t)) : NULL;
+    void *dst=NULL;
+    if(!rssi_out || (capacity && !(dst=guest_span(r,ptr,capacity)))) return -1;
+    uint32_t peer=0;
+    int32_t rssi=0;
+    int32_t rc=r->host.device->peer_recv(&peer,&rssi,dst,capacity);
+    if(rc>=0 || rc==TINYRT_PEER_SHORT_BUFFER) {
+        memcpy(peer_out,&peer,sizeof(peer));
+        memcpy(rssi_out,&rssi,sizeof(rssi));
+    }
+    return rc;
+}
+static int32_t peer_pair(wasm_exec_env_t e,uint32_t peer,uint32_t code)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_PEER)) return -1;
+    if(r->callback>1 || !r->peer_opened || !peer || code>TINYRT_PEER_CODE_MAX) return -1;
+    return r->host.device->peer_pair(peer,code);
+}
+static int32_t peer_close(wasm_exec_env_t e)
+{
+    tinyrt_runtime_t *r=context(e);
+    if(!permission(r,TINYRT_PERMISSION_PEER)) return -1;
+    release_peer(r);
+    return 0;
+}
+
 /* Level 9 focus text, REMOTE_INPUT. Invalid use returns -1 instead of trapping. */
 static bool focus_text_valid(const char *text,uint32_t length,bool multiline)
 {
@@ -974,6 +1049,7 @@ static void release_devices(tinyrt_runtime_t *r)
     }
     release_https(r);
     release_net(r);
+    release_peer(r);
     if(r->wifi_configured) {
         r->host.device->wifi_reset();
         r->wifi_configured=false;
@@ -1391,6 +1467,11 @@ static NativeSymbol natives[] = {
     { "opus_enc_close", (void *)opus_enc_close, "()i", NULL },
     { "opus_enc_open", (void *)opus_enc_open, "(iii)i", NULL },
     { "opus_encode", (void *)opus_encode, "(iiii)i", NULL },
+    { "peer_close", (void *)peer_close, "()i", NULL },
+    { "peer_open", (void *)peer_open, "(ii)i", NULL },
+    { "peer_pair", (void *)peer_pair, "(ii)i", NULL },
+    { "peer_recv", (void *)peer_recv, "(iiii)i", NULL },
+    { "peer_send", (void *)peer_send, "(iii)i", NULL },
     { "random_u32", (void *)random_u32, "()i", NULL },
     { "runtime_backend", (void *)runtime_backend, "()i", NULL },
     { "screen_keep_on", (void *)screen_keep_on, "(i)i", NULL },
@@ -1417,9 +1498,9 @@ static NativeSymbol natives[] = {
     { "ws_send", (void *)ws_send, "(iiii)i", NULL },
     { "ws_state", (void *)ws_state, "(i)i", NULL }
 };
-static const unsigned arity[] = { 2, 3, 0, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 4, 0, 3, 4, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
-static const uint32_t required_permission[] = { 512, 512, 0, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 80, 80, 80, 80, 80, 80, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
-static const unsigned since_level[] = { 4, 4, 12, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 10, 10, 10, 10, 10, 10, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
+static const unsigned arity[] = { 2, 3, 0, 3, 3, 0, 2, 2, 2, 2, 2, 1, 2, 1, 7, 1, 5, 6, 8, 6, 0, 5, 9, 3, 6, 1, 0, 4, 0, 4, 2, 1, 5, 7, 2, 2, 0, 1, 5, 3, 7, 1, 3, 0, 2, 2, 2, 2, 1, 2, 2, 0, 1, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 4, 0, 3, 4, 0, 2, 2, 4, 3, 0, 0, 1, 1, 4, 3, 3, 1, 2, 0, 7, 5, 5, 2, 3, 2, 2, 1, 4, 0, 1, 4, 4, 4, 1 };
+static const uint32_t required_permission[] = { 512, 512, 0, 0, 16, 16, 16, 16, 256, 4, 4, 8, 0, 256, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 32, 32, 32, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 128, 128, 2, 4, 4, 4096, 4096, 4096, 64, 64, 64, 64, 64, 1024, 8, 80, 80, 80, 80, 80, 80, 8192, 8192, 8192, 8192, 8192, 0, 0, 256, 1024, 1024, 1024, 1024, 1024, 0, 4096, 4096, 1, 4096, 4096, 4096, 4096, 8, 8, 2048, 2048, 1024, 1024, 1024, 1024, 1024 };
+static const unsigned since_level[] = { 4, 4, 12, 1, 1, 4, 4, 4, 3, 4, 4, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 9, 9, 9, 9, 9, 9, 6, 6, 6, 3, 3, 1, 1, 1, 8, 8, 8, 3, 3, 3, 3, 3, 9, 1, 10, 10, 10, 10, 10, 10, 13, 13, 13, 13, 13, 2, 1, 3, 9, 9, 9, 9, 9, 2, 9, 9, 5, 8, 8, 9, 9, 3, 3, 7, 7, 9, 9, 9, 9, 9 };
 static const char *exports[] = { "tinyrt_init", "tinyrt_event", "tinyrt_render", "tinyrt_stop" };
 static const unsigned export_arity[] = { 2, 4, 0, 0 };
 
@@ -1471,7 +1552,8 @@ static bool u32(reader_t *r, uint32_t *out)
 }
 static bool policy_valid(const tinyrt_package_policy_t *p)
 {
-    return p && (p->min_api_level>=8 || !(p->permissions&TINYRT_PERMISSION_REMOTE_INPUT))
+    return p && (p->min_api_level>=13 || !(p->permissions&TINYRT_PERMISSION_PEER))
+        && (p->min_api_level>=8 || !(p->permissions&TINYRT_PERMISSION_REMOTE_INPUT))
         && (p->min_api_level>=7 || !(p->permissions&TINYRT_PERMISSION_WIFI_CONFIG))
         && (p->min_api_level>=6 || !(p->permissions&TINYRT_PERMISSION_NETWORK))
         && (p->min_api_level>=4 || !(p->permissions&TINYRT_PERMISSION_ACCESSORY)) && (p->min_api_level>=3 || !(p->permissions&(TINYRT_PERMISSION_MIC|TINYRT_PERMISSION_SENSOR|TINYRT_PERMISSION_SYSTEM))) && p->abi_version == 1 && !(p->permissions & ~TINYRT_PERMISSION_ALL)

@@ -35,6 +35,7 @@ typedef struct {
 #define TINYRT_API_LEVEL_TEXT_FOCUS 9
 #define TINYRT_API_LEVEL_VOICE 10
 #define TINYRT_API_LEVEL_FONTS 11
+#define TINYRT_API_LEVEL_PEER 13
 #define TINYRT_API_LEVEL TINYRT_API_LEVEL_FONTS
 /* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo or 1 BLE. LINK: x=link_status. */
 #define TINYRT_EV_TEXT 14
@@ -189,6 +190,22 @@ TINYRT_IMPORT(opus_decode) int32_t opus_decode(const void *packet,uint32_t packe
 TINYRT_IMPORT(opus_enc_close) int32_t opus_enc_close(void);
 TINYRT_IMPORT(opus_enc_open) int32_t opus_enc_open(uint32_t frame_ms,uint32_t bitrate,uint32_t complexity);
 TINYRT_IMPORT(opus_encode) int32_t opus_encode(const void *pcm,uint32_t pcm_len,void *packet,uint32_t capacity);
+/* Level 13, PEER=8192: nearby badges without a router or relay server.
+ * Packets reach only the same app_id; peers are session numbers 1.., never MACs.
+ * open: init/event, channel 0 (default 1), 1, 6 or 11, flags 0; follows the AP
+ * channel when this run configured Wi-Fi. The radio starts asynchronously.
+ * send: peer 0 broadcasts, 0..1400 bytes, <=200/s; 0 queued, 1 busy, -2 unknown
+ * peer or radio failed. recv: one packet; -3 none, -4 short buffer (kept).
+ * pair: init/event, code 0..999999 shown on both screens; encrypts unicast. */
+#define TINYRT_PERMISSION_PEER 8192u
+#define TINYRT_PEER_BROADCAST 0u
+#define TINYRT_PEER_MAX_BYTES 1400u
+#define TINYRT_PEER_CHANNEL_DEFAULT 0u
+TINYRT_IMPORT(peer_close) int32_t peer_close(void);
+TINYRT_IMPORT(peer_open) int32_t peer_open(uint32_t channel,uint32_t flags);
+TINYRT_IMPORT(peer_pair) int32_t peer_pair(uint32_t peer,uint32_t code);
+TINYRT_IMPORT(peer_recv) int32_t peer_recv(uint32_t *peer,int32_t *rssi,void *dst,uint32_t capacity);
+TINYRT_IMPORT(peer_send) int32_t peer_send(uint32_t peer,const void *data,uint32_t length);
 TINYRT_IMPORT(random_u32) uint32_t random_u32(void);
 /* 0 instruction-metered interpreter,1 deadline-guarded AOT. */
 TINYRT_IMPORT(runtime_backend) int32_t runtime_backend(void);

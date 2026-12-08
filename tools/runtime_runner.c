@@ -8,10 +8,23 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+typedef SOCKET sim_socket_t;
+#define SIM_NO_SOCKET INVALID_SOCKET
+#define sim_close_socket closesocket
 #else
 #include <time.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+typedef int sim_socket_t;
+#define SIM_NO_SOCKET (-1)
+#define sim_close_socket close
 #endif
 
 typedef struct { uint32_t mask; int32_t values[TINYRT_KV_KEYS_MAX]; uint32_t blob_len; uint8_t blob[TINYRT_BLOB_MAX_BYTES]; } saved_t;
@@ -305,6 +318,176 @@ static int32_t sim_wifi_mac(uint8_t mac[6])
     return 0;
 }
 
+/* Level 13 PEER. UDP multicast on the loopback interface stands in for ESP-NOW,
+ * so runners on one computer reach each other. The datagram carries the same
+ * host header idea as the badge (app hash, version) plus simulated addresses.
+ * Rate limiting follows virtual time; delivery and loss follow the real OS. */
+#define SIM_P2P_GROUP "239.255.77.13"
+#define SIM_P2P_DEFAULT_PORT 47813u
+#define SIM_P2P_HEADER 28u
+#define SIM_P2P_QUEUE 16u
+#define SIM_P2P_SLOTS 8u
+#define SIM_P2P_PAIRED_MAX 6u
+#define SIM_P2P_RATE 200u
+#define SIM_P2P_BURST 20u
+typedef struct { uint32_t id,last_seen,key; uint8_t mac[6]; bool used,paired; } sim_p2p_slot_t;
+typedef struct { uint32_t peer,length; int32_t rssi; uint8_t data[TINYRT_PEER_MAX_BYTES]; } sim_p2p_packet_t;
+static sim_socket_t sim_p2p_socket=SIM_NO_SOCKET;
+static uint32_t sim_p2p_port=SIM_P2P_DEFAULT_PORT,sim_p2p_app,sim_p2p_channel,sim_p2p_next_id,sim_p2p_seen;
+static uint32_t sim_p2p_tokens_milli,sim_p2p_token_ms,sim_p2p_head,sim_p2p_count;
+static bool sim_p2p_disabled;
+static uint8_t sim_p2p_mac[6];
+static sim_p2p_slot_t sim_p2p_slots[SIM_P2P_SLOTS];
+static sim_p2p_packet_t sim_p2p_queue[SIM_P2P_QUEUE];
+static uint32_t sim_fnv(uint32_t hash,const void *data,size_t length)
+{
+    for(size_t i=0;i<length;i++) { hash^=((const uint8_t *)data)[i]; hash*=16777619u; }
+    return hash;
+}
+static void sim_put32(uint8_t *p,uint32_t v) { p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]=(uint8_t)(v>>16);p[3]=(uint8_t)(v>>24); }
+static uint32_t sim_get32(const uint8_t *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static void sim_p2p_shutdown(void)
+{
+    if(sim_p2p_socket!=SIM_NO_SOCKET) sim_close_socket(sim_p2p_socket);
+    sim_p2p_socket=SIM_NO_SOCKET;
+    memset(sim_p2p_slots,0,sizeof(sim_p2p_slots));
+    sim_p2p_head=sim_p2p_count=0;
+}
+static void sim_p2p_close(void) { sim_p2p_shutdown(); }
+static int32_t sim_p2p_open(uint32_t channel,uint32_t flags)
+{
+    if(flags || sim_p2p_disabled) return -2;
+    sim_p2p_shutdown();
+    sim_socket_t s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    if(s==SIM_NO_SOCKET) return -2;
+    int yes=1;
+    unsigned char loop=1,ttl=1;
+    struct sockaddr_in any={0};
+    any.sin_family=AF_INET;any.sin_port=htons((uint16_t)sim_p2p_port);any.sin_addr.s_addr=htonl(INADDR_ANY);
+    struct ip_mreq group={0};
+    group.imr_multiaddr.s_addr=inet_addr(SIM_P2P_GROUP);
+    group.imr_interface.s_addr=htonl(INADDR_LOOPBACK);
+    struct in_addr local;local.s_addr=htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
+    u_long nonblocking=1;
+    bool ok=!setsockopt(s,SOL_SOCKET,SO_REUSEADDR,(const char *)&yes,sizeof(yes)) &&
+            !bind(s,(struct sockaddr *)&any,sizeof(any)) && !ioctlsocket(s,FIONBIO,&nonblocking);
+#else
+    bool ok=!setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes)) &&
+            !bind(s,(struct sockaddr *)&any,sizeof(any)) && fcntl(s,F_SETFL,fcntl(s,F_GETFL)|O_NONBLOCK)!=-1;
+#endif
+    ok=ok && !setsockopt(s,IPPROTO_IP,IP_ADD_MEMBERSHIP,(const char *)&group,sizeof(group)) &&
+         !setsockopt(s,IPPROTO_IP,IP_MULTICAST_IF,(const char *)&local,sizeof(local)) &&
+         !setsockopt(s,IPPROTO_IP,IP_MULTICAST_LOOP,(const char *)&loop,sizeof(loop)) &&
+         !setsockopt(s,IPPROTO_IP,IP_MULTICAST_TTL,(const char *)&ttl,sizeof(ttl));
+    if(!ok) { sim_close_socket(s); return -2; }
+    sim_p2p_socket=s;
+    sim_p2p_channel=channel ? channel : 1u;
+    /* A random locally administered unicast address per open, like the badge. */
+    for(unsigned i=0;i<6;i+=2) { uint32_t v=desktop_random(NULL); sim_p2p_mac[i]=(uint8_t)v; sim_p2p_mac[i+1]=(uint8_t)(v>>8); }
+    sim_p2p_mac[0]=(uint8_t)((sim_p2p_mac[0]&0xFEu)|0x02u);
+    sim_p2p_tokens_milli=SIM_P2P_BURST*1000u;sim_p2p_token_ms=now_ms_value;
+    return 0;
+}
+static sim_p2p_slot_t *sim_p2p_find_id(uint32_t id)
+{
+    for(unsigned i=0;i<SIM_P2P_SLOTS;i++) if(sim_p2p_slots[i].used && sim_p2p_slots[i].id==id) return &sim_p2p_slots[i];
+    return NULL;
+}
+/* Unknown senders take a free slot or the least recently seen unpaired one. */
+static sim_p2p_slot_t *sim_p2p_learn(const uint8_t mac[6])
+{
+    sim_p2p_slot_t *victim=NULL;
+    for(unsigned i=0;i<SIM_P2P_SLOTS;i++) {
+        sim_p2p_slot_t *slot=&sim_p2p_slots[i];
+        if(slot->used && !memcmp(slot->mac,mac,6)) { slot->last_seen=++sim_p2p_seen; return slot; }
+        if(!slot->used) { if(!victim || victim->used) victim=slot; }
+        else if(!slot->paired && (!victim || (victim->used && slot->last_seen<victim->last_seen))) victim=slot;
+    }
+    if(!victim) return NULL;
+    memset(victim,0,sizeof(*victim));
+    victim->used=true;victim->id=++sim_p2p_next_id;victim->last_seen=++sim_p2p_seen;
+    memcpy(victim->mac,mac,6);
+    return victim;
+}
+static void sim_p2p_drain(void)
+{
+    uint8_t datagram[SIM_P2P_HEADER+TINYRT_PEER_MAX_BYTES+1];
+    static const uint8_t broadcast[6]={0xff,0xff,0xff,0xff,0xff,0xff};
+    while(sim_p2p_socket!=SIM_NO_SOCKET) {
+        int n=(int)recv(sim_p2p_socket,(char *)datagram,(int)sizeof(datagram),0);
+        if(n<0) {
+#ifdef _WIN32
+            if(WSAGetLastError()==WSAEMSGSIZE) continue;
+#endif
+            break;
+        }
+        if(n<(int)SIM_P2P_HEADER || n>(int)(SIM_P2P_HEADER+TINYRT_PEER_MAX_BYTES)) continue;
+        const uint8_t *src=datagram+12,*dst=datagram+18;
+        bool encrypted=(datagram[9]&1u)!=0;
+        if(memcmp(datagram,"TRP",3) || datagram[3]!=1 || sim_get32(datagram+4)!=sim_p2p_app ||
+           datagram[8]!=sim_p2p_channel || !memcmp(src,sim_p2p_mac,6) ||
+           (memcmp(dst,broadcast,6) && memcmp(dst,sim_p2p_mac,6))) continue;
+        sim_p2p_slot_t *slot=sim_p2p_learn(src);
+        if(!slot) continue;
+        bool unicast=memcmp(dst,broadcast,6)!=0;
+        /* Encrypted frames need our matching key; paired peers' clear unicast is dropped. */
+        if(encrypted ? !slot->paired || sim_get32(datagram+24)!=slot->key : (unicast && slot->paired)) continue;
+        if(sim_p2p_count==SIM_P2P_QUEUE) continue;
+        sim_p2p_packet_t *packet=&sim_p2p_queue[(sim_p2p_head+sim_p2p_count++)%SIM_P2P_QUEUE];
+        packet->peer=slot->id;packet->rssi=-40;packet->length=(uint32_t)n-SIM_P2P_HEADER;
+        if(packet->length) memcpy(packet->data,datagram+SIM_P2P_HEADER,packet->length);
+    }
+}
+static int32_t sim_p2p_send(uint32_t peer,const void *data,uint32_t length)
+{
+    if(sim_p2p_socket==SIM_NO_SOCKET) return -2;
+    sim_p2p_slot_t *slot=NULL;
+    if(peer && !(slot=sim_p2p_find_id(peer))) return -2;
+    uint32_t elapsed=now_ms_value-sim_p2p_token_ms;
+    sim_p2p_token_ms=now_ms_value;
+    uint64_t tokens=(uint64_t)sim_p2p_tokens_milli+(uint64_t)elapsed*SIM_P2P_RATE;
+    sim_p2p_tokens_milli=(uint32_t)(tokens>SIM_P2P_BURST*1000u ? SIM_P2P_BURST*1000u : tokens);
+    if(sim_p2p_tokens_milli<1000u) return 1;
+    uint8_t datagram[SIM_P2P_HEADER+TINYRT_PEER_MAX_BYTES]={'T','R','P',1};
+    sim_put32(datagram+4,sim_p2p_app);
+    datagram[8]=(uint8_t)sim_p2p_channel;
+    datagram[9]=slot && slot->paired ? 1u : 0u;
+    memcpy(datagram+12,sim_p2p_mac,6);
+    if(slot) memcpy(datagram+18,slot->mac,6); else memset(datagram+18,0xff,6);
+    sim_put32(datagram+24,slot && slot->paired ? slot->key : 0u);
+    if(length) memcpy(datagram+SIM_P2P_HEADER,data,length);
+    struct sockaddr_in to={0};
+    to.sin_family=AF_INET;to.sin_port=htons((uint16_t)sim_p2p_port);to.sin_addr.s_addr=inet_addr(SIM_P2P_GROUP);
+    int sent=(int)sendto(sim_p2p_socket,(const char *)datagram,(int)(SIM_P2P_HEADER+length),0,(struct sockaddr *)&to,sizeof(to));
+    if(sent!=(int)(SIM_P2P_HEADER+length)) return 1;
+    sim_p2p_tokens_milli-=1000u;
+    return 0;
+}
+static int32_t sim_p2p_recv(uint32_t *peer,int32_t *rssi,void *dst,uint32_t capacity)
+{
+    if(sim_p2p_socket==SIM_NO_SOCKET) return -2;
+    sim_p2p_drain();
+    if(!sim_p2p_count) return TINYRT_PEER_PENDING;
+    sim_p2p_packet_t *packet=&sim_p2p_queue[sim_p2p_head];
+    *peer=packet->peer;*rssi=packet->rssi;
+    if(capacity<packet->length) return TINYRT_PEER_SHORT_BUFFER;
+    if(packet->length) memcpy(dst,packet->data,packet->length);
+    sim_p2p_head=(sim_p2p_head+1)%SIM_P2P_QUEUE;sim_p2p_count--;
+    return (int32_t)packet->length;
+}
+static int32_t sim_p2p_pair(uint32_t peer,uint32_t code)
+{
+    sim_p2p_slot_t *slot=sim_p2p_find_id(peer);
+    if(!slot) return -2;
+    unsigned paired=0;
+    for(unsigned i=0;i<SIM_P2P_SLOTS;i++) paired+=sim_p2p_slots[i].used && sim_p2p_slots[i].paired;
+    if(!slot->paired && paired>=SIM_P2P_PAIRED_MAX) return -2;
+    uint8_t seed[8];sim_put32(seed,sim_p2p_app);sim_put32(seed+4,code);
+    slot->key=sim_fnv(2166136261u,seed,sizeof(seed));slot->paired=true;
+    return 0;
+}
+
 static uint32_t sim_audio_bytes,sim_audio_ms,sim_audio_capacity;
 static int32_t sim_queue_free(void) {
     uint32_t elapsed=now_ms_value-sim_audio_ms;
@@ -359,7 +542,9 @@ static const tinyrt_device_api_t sim_device={
     .sock_close=sim_sock_close,.wifi_mac=sim_wifi_mac,
     .text_focus=sim_text_focus,.text_blur=sim_text_blur,.text_set=sim_text_set,.text_value=sim_text_value,
     .mic_open=sim_mic_open,.mic_close=mic_replay_close,.mic_gain=sim_mic_gain,
-    .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state
+    .mic_read=mic_replay_pcm,.mic_features=mic_replay_features,.sys_state=sim_sys_state,
+    .peer_open=sim_p2p_open,.peer_send=sim_p2p_send,.peer_recv=sim_p2p_recv,.peer_pair=sim_p2p_pair,
+    .peer_close=sim_p2p_close
 };
 static uint32_t clock_interval_value=TINYRT_DEFAULT_CLOCK_INTERVAL_MS;
 static uint64_t next_clock_deadline=UINT64_MAX;
@@ -525,12 +710,15 @@ static tinyrt_status_t stop_instance(tinyrt_runtime_t **rt, const char *phase) {
 }
 static int usage(void) {
     fprintf(stderr,"Usage: tinyrt-run app.wasm [--min-api-level level] [--pages pages] [--budget instructions] [--permissions mask] [--assets resources.bin] [--mic input.wav] [--https-response body.bin] [--locale en|zh|ja|ko]\n"
+        "       [--peer-app id] [--peer-port 1024..65535] [--peer-off 1]\n"
         "stdin: advance <0..60000_ms> | capture | pointer <kind> <x> <y> | key 1 <0|1> | motion <ax_mg> <ay_mg> <az_mg>\n"
         "       mic_level <peak> <rms> <flags> | link <0..3> | text <source> <field> [UTF-8 hex]\n"
         "       gamepad <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <connected 0|1>\n"
         "       time <uint32_ms> | tick <uint32_ms> | touch <x> <y> | stop | restart | reboot\n"
         "advance uses the guest clock interval and monotonic virtual time; capture does not run callbacks.\n"
-        "KV is RAM-only. stop/restart/EOF stop normally; reboot forces teardown.\n");
+        "KV is RAM-only. stop/restart/EOF stop normally; reboot forces teardown.\n"
+        "Level 13 peers use UDP multicast " SIM_P2P_GROUP " on loopback; runners with the same\n"
+        "--peer-app (default: Wasm file name) and port reach each other.\n");
     return 2;
 }
 int main(int argc, char **argv) {
@@ -563,6 +751,11 @@ int main(int argc, char **argv) {
             sim_locale=value;
             continue;
         }
+        if(i+1<argc && !strcmp(argv[i],"--peer-app")) {
+            if(!argv[i+1][0] || strlen(argv[i+1])>32) return usage();
+            sim_p2p_app=sim_fnv(2166136261u,argv[i+1],strlen(argv[i+1]));
+            continue;
+        }
         if(i+1<argc && !strcmp(argv[i],"--assets")) {
             FILE *asset=fopen(argv[i+1],"rb");
             if(!asset)return 2;
@@ -578,11 +771,24 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i],"--budget") && value>=1) policy.instruction_budget=value;
         else if (!strcmp(argv[i],"--min-api-level") && value>=1 && value<=TINYRT_HOST_API_LEVEL) policy.min_api_level=value;
         else if (!strcmp(argv[i],"--permissions") && value<=TINYRT_PERMISSION_ALL) policy.permissions=value;
+        else if (!strcmp(argv[i],"--peer-port") && value>=1024 && value<=65535) sim_p2p_port=value;
+        else if (!strcmp(argv[i],"--peer-off") && value==1) sim_p2p_disabled=true;
         else return usage();
     }
     tinyrt_limits_t limits=tinyrt_limits_for_level(policy.min_api_level);
     sim_audio_capacity=policy.min_api_level>=10 ? TINYRT_AUDIO_MAX_BYTES : 8000u;
     if (policy.max_memory_pages>limits.memory_pages || policy.instruction_budget>limits.instructions) return usage();
+    if(!sim_p2p_app) {
+        const char *base=argv[1];
+        for(const char *p=argv[1];*p;++p) if(*p=='/' || *p=='\\') base=p+1;
+        size_t n=strlen(base);
+        if(n>5 && !strcmp(base+n-5,".wasm")) n-=5;
+        sim_p2p_app=sim_fnv(2166136261u,base,n);
+    }
+#ifdef _WIN32
+    WSADATA wsa;
+    if(WSAStartup(MAKEWORD(2,2),&wsa)) sim_p2p_disabled=true;
+#endif
     FILE *f=fopen(argv[1],"rb");
     if (!f) { fprintf(stderr,"Cannot open Wasm file\n"); return 2; }
     if (fseek(f,0,SEEK_END)) { fclose(f); return 2; }
@@ -755,6 +961,10 @@ int main(int argc, char **argv) {
 done:
     if (!exit_code && rt && stop_instance(&rt,NULL)!=TINYRT_OK) exit_code=1;
     tinyrt_runtime_destroy(rt); tinyrt_runtime_system_shutdown(); mic_replay_shutdown(); free(bytes);free(resources);
+    sim_p2p_shutdown();
+#ifdef _WIN32
+    WSACleanup();
+#endif
     if (tinyrt_runtime_memory_used()) exit_code=1;
     emit("shutdown",TINYRT_OK,"",0);
     return exit_code;

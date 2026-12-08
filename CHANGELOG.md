@@ -1,5 +1,10 @@
 # TinyRT core 更新记录
 
+## 0.4.9 — API Level 13
+
+- 新增 PEER（8192）权限和 peer_open、peer_send、peer_recv、peer_pair、peer_close：附近徽章不经路由器和中转服务器直接收发，单包 ≤ 1400 字节。宿主只把同一 app_id 的包交给应用，用会话内编号代替对端地址。
+- 桌面 runner 用本机 UDP 组播模拟直连，同一台电脑上的两个 runner 可以互发包（--peer-app、--peer-port、--peer-off）。
+
 ## 0.4.8 — API Level 12
 
 - 应用可通过输入订阅位 0x200 接管边缘触摸，在事件回调中用 app_exit 请求宿主正常退出。

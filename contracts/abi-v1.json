@@ -1,6 +1,6 @@
 {
   "abi_version": 1,
-  "api_level": 12,
+  "api_level": 13,
   "module": "tinyrt",
   "quotas": {
     "level_1_to_3": {"commands": 128, "text_bytes": 63, "images": 1, "pixel_bytes_total": 122880, "memory_pages": 16, "instruction_budget": 100000, "kv_keys": 16},
@@ -657,6 +657,70 @@
       "errors": "0 on open/close, bytes on processing; 1 already open, -1 invalid, -2 unavailable, -4 insufficient output capacity."
     },
     {
+      "name": "peer_close",
+      "signature": "()i",
+      "permission": 8192,
+      "since_level": 13,
+      "stages": [
+        "init",
+        "event",
+        "render",
+        "stop"
+      ],
+      "limits": "关闭直连并释放射频；应用退出时宿主自动关闭 / close and release the radio; the host also closes on exit",
+      "errors": "0；−1 权限不足 / 0, -1 without permission"
+    },
+    {
+      "name": "peer_open",
+      "signature": "(ii)i",
+      "permission": 8192,
+      "since_level": 13,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "channel 0（默认 1 号）/1/6/11，flags=0；本会话已用 wifi_configure 配置网络时跟随所连 AP 的信道，两台须连同一 AP；射频异步启动 / channel 0 (default 1), 1, 6 or 11; follows the AP channel when this session configured Wi-Fi; radio starts asynchronously",
+      "errors": "0 已受理（重复调用相同信道仍为 0）；−1 参数或阶段无效、已用其他信道打开；−2 不可用 / accepted, invalid or already open on another channel, unavailable"
+    },
+    {
+      "name": "peer_pair",
+      "signature": "(ii)i",
+      "permission": 8192,
+      "since_level": 13,
+      "stages": [
+        "init",
+        "event"
+      ],
+      "limits": "peer 1..；code 0..999999，双方屏幕显示同一配对码，派生链路密钥后对该对端的单播加密；最多 6 个加密对端；广播不加密 / derive a link key from a shared code; encrypts unicast to that peer; up to 6 peers; broadcasts stay clear",
+      "errors": "0 已设置；−1 参数无效或未打开；−2 对端未知或加密名额已满 / set, invalid or closed, unknown peer or no slot"
+    },
+    {
+      "name": "peer_recv",
+      "signature": "(iiii)i",
+      "permission": 8192,
+      "since_level": 13,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "一次一包，只收到同一 app_id 的包；*peer 写入会话内对端编号（1..，不是 MAC），*rssi 写入 dBm；缓冲区 0..65536 bytes / one packet from the same app_id; session-local peer number and RSSI",
+      "errors": "≥0 字节数；−3 暂无数据；−4 缓冲区小（包保留）；−1 未打开或参数无效；−2 射频启动失败 / bytes, pending, short buffer (kept), invalid, radio failed"
+    },
+    {
+      "name": "peer_send",
+      "signature": "(iii)i",
+      "permission": 8192,
+      "since_level": 13,
+      "stages": [
+        "init",
+        "event",
+        "render"
+      ],
+      "limits": "peer 0 广播，否则为 peer_recv 给出的编号；0..1400 bytes；≤ 200 包/秒，突发 ≤ 20 包 / peer 0 broadcasts; up to 1400 bytes; at most 200 packets/s, bursts of 20",
+      "errors": "0 已入队；1 忙（射频启动中、限速或队列满，可稍后重试）；−1 参数无效或未打开；−2 对端未知或射频启动失败 / queued, busy, invalid, unknown peer or radio failed"
+    },
+    {
       "name": "random_u32",
       "signature": "()i",
       "permission": 0,
@@ -1291,6 +1355,27 @@
     "REMOTE_INPUT": {
       "value": 4096,
       "since_level": 8
+    },
+    "PEER": {
+      "value": 8192,
+      "since_level": 13
     }
+  },
+  "peer": {
+    "since_level": 13,
+    "transport": "ESP-NOW v2 on the station interface; no router or relay server",
+    "max_payload_bytes": 1400,
+    "channels": [0, 1, 6, 11],
+    "default_channel": 1,
+    "broadcast_peer": 0,
+    "rate_limit_packets_per_s": 200,
+    "burst_packets": 20,
+    "receive_queue_packets": 16,
+    "max_peers": 8,
+    "max_paired_peers": 6,
+    "pair_code_max": 999999,
+    "isolation": "Each packet carries a host header with a hash of app_id and a protocol version. Only packets from the same app_id reach the guest.",
+    "privacy": "Guests see session-local peer numbers, never MAC addresses. Without session Wi-Fi the host uses a random locally administered MAC for the session.",
+    "desktop": "The desktop runner simulates the link with UDP multicast on the loopback interface so two runners on one computer can exchange packets."
   }
 }

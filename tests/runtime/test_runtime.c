@@ -112,6 +112,40 @@ static void link_lifetime(void)
         CHECK(opens==(mode!=DENIED) && closes==opens);
     }
 }
+static int32_t read_text(void *dst,uint32_t capacity)
+{
+    CHECK(capacity==128);
+    memcpy(dst,"AB",2);
+    return 2;
+}
+
+/* TEXT and EDIT carry the same source numbers: 0 pogo, 1 BLE, 2 USB cable. */
+static void text_sources(void)
+{
+    const tinyrt_device_api_t device={.text_read=read_text};
+    const tinyrt_package_policy_t p={1,TINYRT_PERMISSION_STORAGE|TINYRT_PERMISSION_REMOTE_INPUT,2,100000,8};
+    tinyrt_runtime_host_t app_host=host;
+    app_host.device=&device;
+    fixture("text_event");
+    tinyrt_runtime_t *rt=NULL;
+    CHECK(tinyrt_runtime_create(bytes,size,&p,&app_host,&rt)==TINYRT_OK);
+    if (!rt) return;
+    CHECK(tinyrt_runtime_init(rt,466,466)==TINYRT_OK);
+    for (int32_t source=0;source<=2;source++) {
+        saved=-1;
+        CHECK(tinyrt_runtime_event(rt,14,3,2,source)==TINYRT_OK);
+        CHECK(saved==((source<<8)|2));
+        CHECK(tinyrt_runtime_event(rt,TINYRT_EV_EDIT,0,0,source|TINYRT_EDIT_COMMIT)==TINYRT_OK);
+    }
+    saved=-1;
+    CHECK(tinyrt_runtime_event(rt,14,0,2,3)==TINYRT_INVALID_ARGUMENT);
+    CHECK(tinyrt_runtime_event(rt,14,0,2,-1)==TINYRT_INVALID_ARGUMENT);
+    CHECK(tinyrt_runtime_event(rt,14,4,2,2)==TINYRT_INVALID_ARGUMENT);
+    CHECK(tinyrt_runtime_event(rt,14,0,129,2)==TINYRT_INVALID_ARGUMENT);
+    CHECK(saved==-1);
+    CHECK(tinyrt_runtime_stop(rt)==TINYRT_OK);
+    tinyrt_runtime_destroy(rt);
+}
 static void runtime_failures(void){divide_by_zero();const char*names[]={"spin","badkey","oob","overflow","noclear","badutf8"};for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){fixture(names[i]);tinyrt_runtime_t*rt=NULL;CHECK(tinyrt_runtime_create(bytes,size,&policy,&host,&rt)==TINYRT_OK);if(!rt)continue;CHECK(tinyrt_runtime_init(rt,466,466)==TINYRT_OK);static tinyrt_frame_t frame;memset(&frame,0xa5,sizeof(frame));if(i<2)CHECK(tinyrt_runtime_event(rt,1,10,20,0)==TINYRT_VERIFY_FAILED);else CHECK(tinyrt_runtime_render(rt,&frame)==TINYRT_VERIFY_FAILED&&frame.count==0);CHECK(tinyrt_runtime_last_error(rt)[0]!=0);CHECK(tinyrt_runtime_render(rt,&frame)==TINYRT_VERIFY_FAILED&&frame.count==0);tinyrt_runtime_destroy(rt);}}
 
 static void examples(void){fixture_directory=EXAMPLE_DIR;const char*names[]={"counter-v1","counter-v2","color"};saved=7;uint32_t background=0;for(unsigned i=0;i<3;i++){fixture(names[i]);tinyrt_runtime_t*rt=NULL;CHECK(tinyrt_runtime_create(bytes,size,&policy,&host,&rt)==TINYRT_OK);if(!rt)continue;CHECK(tinyrt_runtime_init(rt,466,466)==TINYRT_OK);static tinyrt_frame_t f;CHECK(tinyrt_runtime_render(rt,&f)==TINYRT_OK);CHECK(f.count==(i==2?3u:5u));if(i==0){CHECK(!strcmp(f.commands[3].text,"7"));background=f.commands[0].rgb;}if(i==1){CHECK(!strcmp(f.commands[3].text,"8"));CHECK(f.commands[0].rgb!=background);}CHECK(tinyrt_runtime_event(rt,1,30,40,0)==TINYRT_OK);CHECK(tinyrt_runtime_render(rt,&f)==TINYRT_OK);if(i<2){CHECK(saved==(int32_t)(8+i));CHECK(!strcmp(f.commands[3].text,i==0?"8":"9"));}else CHECK(f.commands[0].rgb==0x9e2a2b);tinyrt_runtime_destroy(rt);}fixture_directory=FIXTURE_DIR;}
@@ -149,4 +183,4 @@ static void legacy_packages(void)
     }
 }
 
-int main(void){CHECK(tinyrt_runtime_system_init()==TINYRT_OK);rejects();lifecycle();wifi_session_lifecycle();link_lifetime();runtime_failures();fixture("valid");tinyrt_runtime_t*rt=NULL;tinyrt_package_policy_t p=policy;p.permissions=0;CHECK(tinyrt_runtime_create(bytes,size,&p,&host,&rt)==TINYRT_VERIFY_FAILED);CHECK(rt==NULL);examples();legacy_packages();free(bytes);tinyrt_runtime_system_shutdown();CHECK(tinyrt_runtime_memory_used()==0);printf("runtime checks=%d failures=%d\n",checks,failures);return failures?1:0;}
+int main(void){CHECK(tinyrt_runtime_system_init()==TINYRT_OK);rejects();lifecycle();wifi_session_lifecycle();link_lifetime();text_sources();runtime_failures();fixture("valid");tinyrt_runtime_t*rt=NULL;tinyrt_package_policy_t p=policy;p.permissions=0;CHECK(tinyrt_runtime_create(bytes,size,&p,&host,&rt)==TINYRT_VERIFY_FAILED);CHECK(rt==NULL);examples();legacy_packages();free(bytes);tinyrt_runtime_system_shutdown();CHECK(tinyrt_runtime_memory_used()==0);printf("runtime checks=%d failures=%d\n",checks,failures);return failures?1:0;}

@@ -1109,7 +1109,7 @@
     "TINYRT_EV_TEXT": {
       "value": 14,
       "since_level": 8,
-      "payload": "x=field (0..3), y=UTF-8 bytes (0..128), arg=source (0 pogo, 1 BLE)"
+      "payload": "x=field (0..3), y=UTF-8 bytes (0..128), arg=source (0 pogo, 1 BLE, 2 USB cable)"
     },
     "TINYRT_EV_LINK": {
       "value": 15,

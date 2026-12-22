@@ -53,7 +53,7 @@ Level 2～4 由 0.4.0 一次提供，0.2.x、0.3.x 没有对外发布。
 | 2048 | WIFI_CONFIG | 7 |
 | 4096 | REMOTE_INPUT | 8 |
 
-`link_open(1)` 允许 Level 8 应用探测权限。缺少 REMOTE_INPUT 时返回 −1。TEXT（14）与 LINK（15）按此权限派发，免订阅。TEXT 的 x、y、arg 分别为字段、UTF-8 字节数与来源（0 pogo，1 BLE），LINK 的 x 为链路状态。
+`link_open(1)` 允许 Level 8 应用探测权限。缺少 REMOTE_INPUT 时返回 −1。TEXT（14）与 LINK（15）按此权限派发，免订阅。TEXT 的 x、y、arg 分别为字段、UTF-8 字节数与来源（0 pogo，1 BLE，2 USB 数据线），LINK 的 x 为链路状态。
 
 旧固件见到不认识的权限位会拒收整个包，所以权限位同样计入应用的最低 Level。同一 ABI 内固定 WAMR、LLVM、补丁和编译选项。若必须更换 AOT 世代，先准备网站从原 Wasm 批量复编译并按设备 compat_id 分发，对已安装应用提示更新，再登记新世代。
 

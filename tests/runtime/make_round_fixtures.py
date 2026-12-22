@@ -83,6 +83,9 @@ def fixtures():
     open_link = c(0) + c(1) + call(0) + call(1) + b"\x1a"
     result["link_open"] = guest(link_imports, b"\x00", init=open_link+c(0), event=c(0))
     result["link_init_trap"] = guest(link_imports, c(0), init=open_link+b"\x00")
+    # Store (arg << 8) | text_read() so the C host sees both the source and the text length.
+    result["text_event"] = guest([("text_read", 2), ("kv_set", 2)], b"\x00", init=c(0),
+        event=c(0) + b"\x20\x03" + c(8) + b"\x74" + c(256) + c(128) + call(0) + b"\x72" + call(1) + b"\x1a" + c(0))
     stop_imports = [("draw_clear", 1), ("kv_set", 2)]
     write = c(0) + c(77) + call(1) + b"\x1a"
     failed_write = c(0) + c(999) + call(1) + b"\x1a"

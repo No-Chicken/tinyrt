@@ -37,7 +37,7 @@ typedef struct {
 #define TINYRT_API_LEVEL_FONTS 11
 #define TINYRT_API_LEVEL_PEER 13
 #define TINYRT_API_LEVEL TINYRT_API_LEVEL_FONTS
-/* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo or 1 BLE. LINK: x=link_status. */
+/* TEXT: x=field, y=UTF-8 byte count, arg=0 pogo, 1 BLE or 2 USB cable. LINK: x=link_status. */
 #define TINYRT_EV_TEXT 14
 #define TINYRT_EV_LINK 15
 #define TINYRT_LINK_BLE 1u

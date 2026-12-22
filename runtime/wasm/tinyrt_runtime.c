@@ -1932,7 +1932,7 @@ tinyrt_status_t tinyrt_runtime_event(tinyrt_runtime_t *r, int32_t kind, int32_t 
     if (kind==12 && !(r->policy.permissions&TINYRT_PERMISSION_CLOCK)) return TINYRT_INVALID_ARGUMENT;
     if(kind==13 && !(r->policy.permissions&TINYRT_PERMISSION_ACCESSORY)) return TINYRT_INVALID_ARGUMENT;
     if (kind>=14 && !(r->policy.permissions&TINYRT_PERMISSION_REMOTE_INPUT)) return TINYRT_INVALID_ARGUMENT;
-    if (kind==14 && ((uint32_t)x>3 || (uint32_t)y>128 || (uint32_t)arg>1)) return TINYRT_INVALID_ARGUMENT;
+    if (kind==14 && ((uint32_t)x>3 || (uint32_t)y>128 || (uint32_t)arg>2)) return TINYRT_INVALID_ARGUMENT;
     if (kind==15 && ((uint32_t)x>3 || y || arg)) return TINYRT_INVALID_ARGUMENT;
     if (kind==TINYRT_EV_EDIT && (x<-1 || x>(int32_t)TINYRT_FOCUS_TEXT_MAX || y<0 || y>(int32_t)TINYRT_FOCUS_TEXT_MAX ||
         ((uint32_t)arg&~(TINYRT_EDIT_SOURCE_MASK|TINYRT_EDIT_COMMIT|TINYRT_EDIT_CANCEL|TINYRT_EDIT_FOCUS_LOST))))
